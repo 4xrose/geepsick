@@ -46,6 +46,7 @@ const state = {
   authOpen: false,
   authManual: false,
   ext: { paired: false, port: 0, last_sync: null },
+  api: { enabled: false, want: false, port: 8790, key: "", base_url: "", error: "" },
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -278,10 +279,47 @@ function selectModel(id) {
 function openSettings() {
   state.settingsDraft = state.fallback.slice();
   renderFallbackList();
+  renderApi();
   $("#fallback-add-input").value = "";
   $("#settings-modal").classList.remove("hidden");
 }
 function closeSettings() { $("#settings-modal").classList.add("hidden"); state.settingsDraft = null; }
+function setApiState(a) {
+  if (!a || typeof a !== "object") return;
+  state.api = {
+    enabled: !!a.enabled, want: !!a.want, port: Number(a.port || 8790),
+    key: String(a.key || ""), base_url: String(a.base_url || ""), error: String(a.error || ""),
+  };
+  renderApi();
+}
+function renderApi() {
+  const a = state.api;
+  const chk = $("#api-enabled");
+  if (!chk) return;
+  chk.checked = !!a.want;
+  const port = $("#api-port");
+  if (document.activeElement !== port) port.value = a.port || 8790;
+  $("#api-base").textContent = a.base_url || `http://127.0.0.1:${a.port}/v1`;
+  $("#api-key").textContent = a.key ? a.key : "—";
+  const st = $("#api-status");
+  if (a.error) { st.textContent = a.error; st.className = "api-hint err"; }
+  else if (a.enabled) { st.textContent = `Running — ${a.base_url} (OpenAI-compatible, /chat/completions, /models)`; st.className = "api-hint ok"; }
+  else if (a.want) { st.textContent = "Starting…"; st.className = "api-hint"; }
+  else { st.textContent = "Off — flip the checkbox to serve an OpenAI-compatible endpoint on localhost."; st.className = "api-hint"; }
+}
+function applyApi() {
+  const enabled = !!$("#api-enabled").checked;
+  let port = parseInt($("#api-port").value, 10);
+  if (!Number.isFinite(port) || port < 1024 || port > 65535) port = state.api.port || 8790;
+  send({ cmd: "toggle_api", enabled, port });
+}
+async function copyText(text, label) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+    else { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+    toast("ok", `${label} copied`);
+  } catch { toast("warn", "Copy failed — select the field manually"); }
+}
 function renderFallbackList() {
   const wrap = $("#fallback-list");
   const draft = state.settingsDraft || [];
@@ -1258,9 +1296,17 @@ function handleEvent(ev) {
         if (state.auth[ev.provider].ok && state.auth[ev.provider].user) state.user = state.auth[ev.provider].user;
       }
       if (ev.ext) setExtState(ev.ext);
+      if (ev.api) setApiState(ev.api);
       if (state.authOpen) renderAuth();
       updateAuthBadge();
       break;
+    case "api": {
+      setApiState(ev.api || {});
+      const a = state.api;
+      if (a.error) toast("error", `Local API: ${a.error}`, 6000);
+      else toast(a.enabled ? "ok" : "info", a.enabled ? `Local API on · ${a.base_url}` : "Local API off");
+      break;
+    }
     case "auth_sync": {
       const prov = ev.provider === "deepseek" ? "deepseek" : "perplexity";
       if (ev.ok) {
@@ -1468,6 +1514,11 @@ function bindUI() {
   $("#auth-modal").addEventListener("click", (e) => { if (e.target.id === "auth-modal") closeAuthModal(); });
   $("#fallback-add-btn").addEventListener("click", addFallbackFromInput);
   $("#fallback-add-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addFallbackFromInput(); } });
+  $("#api-enabled").addEventListener("change", applyApi);
+  $("#api-port").addEventListener("change", applyApi);
+  $("#api-copy").addEventListener("click", () => copyText(state.api.key || "", "API key"));
+  $("#api-copy-url").addEventListener("click", () => copyText(state.api.base_url || `http://127.0.0.1:${state.api.port}/v1`, "Base URL"));
+  $("#api-regen").addEventListener("click", () => send({ cmd: "regen_api_key" }));
   $("#settings-save").addEventListener("click", saveSettings);
   $("#settings-cancel").addEventListener("click", closeSettings);
   $("#settings-modal").addEventListener("click", (e) => { if (e.target.id === "settings-modal") closeSettings(); });

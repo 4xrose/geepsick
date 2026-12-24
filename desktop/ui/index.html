@@ -315,6 +315,15 @@
         <datalist id="model-datalist"></datalist>
         <button id="fallback-add-btn" class="btn ghost small">Add</button>
       </div>
+      <div class="section-label">Local API (OpenAI-compatible)</div>
+      <div class="api-box">
+        <label class="api-toggle"><input id="api-enabled" type="checkbox" /> Enable local API endpoint</label>
+        <div class="api-row"><span class="api-k">Port</span><input id="api-port" class="api-in" type="number" min="1024" max="65535" value="8790" /></div>
+        <div class="api-row"><span class="api-k">Base URL</span><code id="api-base" class="api-code">http://127.0.0.1:8790/v1</code><button id="api-copy-url" class="btn ghost small">Copy</button></div>
+        <div class="api-row"><span class="api-k">API key</span><code id="api-key" class="api-code api-key"></code><button id="api-copy" class="btn ghost small">Copy</button><button id="api-regen" class="btn ghost small">Regenerate</button></div>
+        <div id="api-status" class="api-hint">Off — flip the checkbox to serve an OpenAI-compatible endpoint on localhost.</div>
+        <div class="api-hint">Use with opencode, kilocode, Cursor, Continue, Aider — any client that speaks OpenAI chat completions. Chat-only (no tool calling); requests are serialised.</div>
+      </div>
       <div class="modal-actions">
         <button id="settings-cancel" class="btn ghost">Close</button>
         <button id="settings-save" class="btn primary">Save fallback chain</button>

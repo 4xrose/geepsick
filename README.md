@@ -477,3 +477,39 @@ unchanged session isn't re-verified every minute; a changed cookie or a forced s
 | `GET /status` | `X-Gagaa-Token` | `{port, paired, last_sync}` |
 
 Bodies are capped at 64 KiB, token compare is `hmac.compare_digest`, and the hub binds loopback only.
+
+## 13. Local OpenAI-compatible API (`apiserver.py`, toggle in Settings)
+
+Flip **Settings → Local API → Enable local API endpoint** to serve gagaa's own models on
+`http://127.0.0.1:8790/v1` (port editable, default 8790; persisted in prefs with a 48-hex API key).
+Any OpenAI Chat Completions client — opencode, kilocode, Cursor, Continue, Aider, curl — can then use
+`claudefable52`, `deepseek-chat`, etc. as ordinary models, no extra keys, billed to your own sessions.
+
+### Endpoints
+
+| route | auth | notes |
+|---|---|---|
+| `GET /v1/health` | none | `{"ok":true,"app":"gagaa"}` |
+| `GET /v1/models` | Bearer key | current model first, then Perplexity ids, DeepSeek ids, `auto` |
+| `GET /v1/models/<id>` | Bearer key | one model object |
+| `POST /v1/chat/completions` | Bearer key | `stream: true/false`; `messages` any role sequence |
+
+### Client config (opencode / kilocode / generic)
+
+```
+baseURL: http://127.0.0.1:8790/v1
+apiKey:  <the key shown in Settings → Local API>
+model:   claudefable52   (or deepseek-chat, deepseek-deepthink, auto, …)
+```
+
+- Routing: `deepseek*` ids and `deepseek/<id>` go to DeepSeek; `perplexity/<id>` / `auto` / ids go to
+  Perplexity (`pweb.resolve_model` handles labels and unique prefixes). Unknown model → 400 with the
+  resolver's message.
+- Stateless: the whole `messages` array is flattened into one prompt per call (single user turn stays
+  plain; multi-turn becomes a `[system]/[user]/[assistant]` transcript with a final instruction).
+  Streaming diffs the cumulative provider snapshots into OpenAI `chat.completion.chunk` deltas and ends
+  with `data: [DONE]`.
+- Toggle applies instantly (`cmd: toggle_api`), no app restart; `regen_api_key` rotates the key and
+  restarts the listener. Port busy → `api.error` surfaced in the modal, nothing crashes.
+- Bound to `127.0.0.1` only; one request at a time (web clients share a single cancel slot); client
+  disconnect cancels the upstream call. No tool-calling — pure chat text.

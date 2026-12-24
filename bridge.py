@@ -20,6 +20,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import secrets
 import shutil
 import sys
 import threading
@@ -43,6 +44,7 @@ except (AttributeError, ValueError, OSError):
 sys.stdout = sys.stderr  # nothing but protocol lines may reach the real stdout
 
 import agent as agent_mod  # noqa: E402
+import apiserver  # noqa: E402
 import build as build_mod  # noqa: E402
 import dweb  # noqa: E402
 import pairhub  # noqa: E402
@@ -299,6 +301,13 @@ class Bridge:
         except OSError as exc:
             print(f"[pairhub] disabled: {exc}", file=sys.stderr)
             self.pair_hub = None
+        self.api_enabled = bool(self.prefs.get("api_enabled", False))
+        self.api_port = int(self.prefs.get("api_port") or apiserver.DEFAULT_PORT)
+        self.api_key = self._api_ensure_key()
+        self.api_error = ""
+        self.api_srv: apiserver.ApiServer | None = None
+        if self.api_enabled:
+            self.start_api()
 
     # ------------------------------------------------------------ wire
     def send(self, **ev: Any) -> None:
@@ -336,6 +345,9 @@ class Bridge:
         self.prefs.update({
             "dir": self.workspace, "model": self.model, "provider": self.provider, "auto_yes": self.auto_yes,
             "fallback_models": list(self.fallback_models), "models_by_provider": by_provider,
+            "api_enabled": bool(getattr(self, "api_enabled", False)),
+            "api_port": int(getattr(self, "api_port", apiserver.DEFAULT_PORT)),
+            "api_key": str(getattr(self, "api_key", "")),
         })
         try:
             PREFS.write_text(json.dumps(self.prefs, indent=1), encoding="utf-8")
@@ -639,7 +651,7 @@ class Bridge:
             provider=self.provider, fallback=payload["fallback"], dir=self.workspace, auto_yes=self.auto_yes,
             agent_dir=str(STATE_HOME), preview_port=self.preview_port, chats=self.chats_list(),
             build=self.build_state_payload(), auth=auth, fallback_to_deepseek=fallback_used,
-            ext=self.ext_state(),
+            ext=self.ext_state(), api=self.api_state(),
         )
 
     def cmd_list_models(self, msg: dict[str, Any]) -> None:
@@ -726,6 +738,122 @@ class Bridge:
             self.agent.auto_yes = self.auto_yes
         self.save_prefs()
         self.send(ev="auto", auto_yes=self.auto_yes)
+
+    # ------------------------------------------------------------ local OpenAI-compatible API
+    def _api_ensure_key(self) -> str:
+        k = str(self.prefs.get("api_key") or "").strip()
+        if len(k) < 24:
+            k = secrets.token_hex(24)
+            self.prefs["api_key"] = k
+        return k
+
+    def api_state(self) -> dict[str, Any]:
+        running = self.api_srv is not None
+        return {
+            "enabled": running,
+            "want": bool(self.api_enabled),
+            "port": int(self.api_port),
+            "key": self.api_key,
+            "base_url": f"http://127.0.0.1:{int(self.api_port)}/v1",
+            "error": self.api_error,
+        }
+
+    def _api_models(self) -> list[dict[str, Any]]:
+        created = int(time.time())
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def add(mid: str, owner: str, label: str = "") -> None:
+            if not mid or mid in seen:
+                return
+            seen.add(mid)
+            item: dict[str, Any] = {"id": mid, "object": "model", "created": created, "owned_by": owner}
+            if label:
+                item["label"] = label
+            out.append(item)
+
+        # current model first so clients that pick data[0] get the live default
+        add(self.model, self.provider, "current")
+        try:
+            data = pweb.fetch_models(force=False)
+            raw = data.get("models") if isinstance(data, dict) else None
+            if isinstance(raw, dict):
+                for mid, info in raw.items():
+                    info = info if isinstance(info, dict) else {}
+                    if mid and mid != "auto":
+                        add(str(mid), "perplexity", str(info.get("label") or ""))
+        except Exception:  # noqa: BLE001
+            pass
+        for m in dweb.MODELS:
+            add(str(m.get("id") or ""), "deepseek", str(m.get("label") or ""))
+        add("auto", "gagaa", "current selected model")
+        return out
+
+    def _api_route(self, spec: str) -> tuple[str, str]:
+        s = (spec or "").strip()
+        low = s.lower()
+        if not s or low in ("auto", "gagaa", "gagaa-auto"):
+            return self.provider, self.model
+        for pref in ("perplexity/", "pplx/"):
+            if low.startswith(pref):
+                return "perplexity", pweb.resolve_model(s[len(pref):])
+        if low.startswith("deepseek/"):
+            return "deepseek", dweb.resolve_model(s[len("deepseek/"):])
+        ds_ids = [str(m.get("id") or "").lower() for m in dweb.MODELS]
+        if low in ds_ids or low.startswith("deepseek"):
+            try:
+                return "deepseek", dweb.resolve_model(s)
+            except dweb.WebError:
+                pass
+        try:
+            return "perplexity", pweb.resolve_model(s)
+        except pweb.WebError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def _api_ask(self, provider: str, model: str, prompt: str,
+                 on_progress: Any, timeout: int) -> dict[str, Any]:
+        if provider == "deepseek":
+            return dweb.ask(prompt, model=model, timeout=timeout, on_progress=on_progress)
+        return pweb.ask(prompt, model=model, timeout=timeout, on_progress=on_progress)
+
+    def stop_api(self) -> None:
+        srv, self.api_srv = self.api_srv, None
+        apiserver.stop(srv)
+
+    def start_api(self) -> None:
+        self.stop_api()
+        self.api_error = ""
+        try:
+            self.api_srv = apiserver.start(self.api_port, self.api_key, self._api_route, self._api_ask, self._api_models)
+        except OSError as exc:
+            self.api_error = f"port {self.api_port} unavailable: {exc}"
+            print(f"[api] {self.api_error}", file=sys.stderr)
+
+    def cmd_toggle_api(self, msg: dict[str, Any]) -> None:
+        want = bool(msg.get("enabled"))
+        if "port" in msg:
+            try:
+                port = int(msg.get("port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            if port and 1024 <= port <= 65535 and port != self.api_port:
+                self.api_port = port
+                self.stop_api()
+        self.api_enabled = want
+        if want:
+            self.start_api()
+        else:
+            self.stop_api()
+        self.save_prefs()
+        self.send(ev="api", api=self.api_state())
+
+    def cmd_regen_api_key(self, _msg: dict[str, Any]) -> None:
+        self.prefs["api_key"] = secrets.token_hex(24)
+        self.api_key = self._api_ensure_key()
+        if self.api_srv is not None:
+            self.start_api()
+        self.save_prefs()
+        self.send(ev="api", api=self.api_state())
 
     def cmd_list_chats(self, _msg: dict[str, Any]) -> None:
         self._emit_chats()
@@ -1024,6 +1152,8 @@ class Bridge:
             "set_provider": self.cmd_set_provider,
             "set_dir": self.cmd_set_dir,
             "set_auto": self.cmd_set_auto,
+            "toggle_api": self.cmd_toggle_api,
+            "regen_api_key": self.cmd_regen_api_key,
             "list_files": self.cmd_list_files,
             "list_chats": self.cmd_list_chats,
             "import_paths": self.cmd_import_paths,
