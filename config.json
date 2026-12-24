@@ -1,0 +1,24 @@
+{
+  "backend": "web",
+  "model": "claude55sonnet",
+  "max_steps": 40,
+  "shell_timeout": 60,
+  "max_tool_output_chars": 12000,
+  "web_timeout": 240,
+  "max_parse_retries": 3,
+  "enforce_tools": true,
+  "max_nudges": 2,
+  "fallback_models": ["claudefable52thinking", "claude55sonnet", "geminineon", "gpt6_2_sol"],
+  "api": {
+    "base_url": "https://api.perplexity.ai/orchestrator/v1",
+    "model": "anthropic/claude-sonnet-5-5",
+    "api_key_env": "PERPLEXITY_API_KEY",
+    "search_url": "https://api.perplexity.ai/search",
+    "max_output_tokens": null,
+    "temperature": null,
+    "reasoning_effort": null,
+    "replay_reasoning": true,
+    "web_search": true,
+    "context_char_limit": 400000
+  }
+}

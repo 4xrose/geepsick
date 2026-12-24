@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>gagaa</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- custom titlebar -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="tb-left" data-tauri-drag-region>
+        <div class="orb small" data-tauri-drag-region></div>
+        <span class="tb-name" data-tauri-drag-region>gagaa</span>
+        <span class="tb-chip" data-tauri-drag-region>perplexity.ai</span>
+      </div>
+      <div class="tb-right">
+        <button class="win-btn" id="btn-min" title="Minimize" aria-label="Minimize">
+          <svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg>
+        </button>
+        <button class="win-btn" id="btn-max" title="Maximize" aria-label="Maximize">
+          <svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.6" /></svg>
+        </button>
+        <button class="win-btn close" id="btn-close" title="Close" aria-label="Close">
+          <svg viewBox="0 0 12 12"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <!-- sidebar -->
+      <aside class="sidebar glass">
+        <div class="brand">
+          <div class="orb"></div>
+          <div class="brand-text">
+            <div class="brand-name">gagaa</div>
+            <div class="brand-sub">coding agent · no API key</div>
+          </div>
+          <button id="btn-auth" class="icon-btn" title="Sessions & cookies" aria-label="Sessions and cookies">
+            <svg viewBox="0 0 16 16"><circle cx="5.2" cy="8" r="2.6" /><path d="M7.8 8h6.2M11.4 8v2.4M13.6 8v1.8" /></svg>
+          </button>
+          <button id="btn-settings" class="icon-btn" title="Fallback chain & settings" aria-label="Settings">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" /></svg>
+          </button>
+        </div>
+
+        <div class="section-label">Model</div>
+        <div class="model-wrap">
+          <button id="model-btn" class="model-btn" aria-haspopup="listbox" aria-expanded="false">
+            <span id="model-icon" class="ico-badge"></span>
+            <span class="model-text">
+              <span id="model-label" class="model-label">Loading models…</span>
+              <span id="model-provider" class="model-provider"></span>
+            </span>
+            <svg class="chev" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+          </button>
+
+          <div id="model-pop" class="model-pop hidden" role="dialog" aria-label="Choose a model">
+            <div class="prov-seg seg small" id="provider-seg" role="tablist" aria-label="Provider">
+              <button type="button" class="seg-btn active" data-provider="perplexity" role="tab">Perplexity</button>
+              <button type="button" class="seg-btn" data-provider="deepseek" role="tab">DeepSeek</button>
+            </div>
+            <div class="pop-search">
+              <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" /><path d="M10.6 10.6L14 14" /></svg>
+              <input id="model-search" type="text" placeholder="Search models…" autocomplete="off" spellcheck="false" />
+            </div>
+            <div id="model-list" class="model-list" role="listbox"></div>
+            <div class="pop-foot">
+              <span id="model-count"></span>
+              <button id="model-refresh" class="link-btn">Refresh list</button>
+            </div>
+          </div>
+        </div>
+        <button id="fallback-btn" class="fallback-btn" title="Edit the fallback chain">
+          <span class="fb-tag">fallback</span>
+          <span id="fallback-text" class="fb-text">…</span>
+        </button>
+
+        <div class="section-label">Workspace</div>
+        <button id="dir-btn" class="workspace-card" title="Change workspace folder">
+          <span class="ws-ico">
+            <svg viewBox="0 0 20 20"><path d="M2.5 6.2c0-1 .8-1.8 1.8-1.8h3.4l1.7 1.8h6.3c1 0 1.8.8 1.8 1.8v6c0 1-.8 1.8-1.8 1.8H4.3c-1 0-1.8-.8-1.8-1.8V6.2z" /></svg>
+          </span>
+          <span class="ws-text">
+            <span id="dir-path" class="dir-path">…</span>
+            <span class="ws-sub">click to change folder</span>
+          </span>
+        </button>
+
+        <div class="actions">
+          <button id="btn-new" class="btn primary">
+            <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
+            New chat
+          </button>
+          <div class="row-btns">
+            <button id="btn-resume" class="btn ghost grow">
+              <svg viewBox="0 0 16 16"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5M3 2.6v2.6h2.6" /></svg>
+              Resume
+            </button>
+            <label class="toggle-wrap" for="chk-auto" title="Auto-approve destructive shell commands and plan approval">
+              <input type="checkbox" id="chk-auto" class="hidden-chk" />
+              <span class="switch"><span class="knob"></span></span>
+              <span class="toggle-text">Auto</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="section-label chats-label">Chats <button id="chats-refresh" class="link-btn" title="Refresh chat list">↻</button></div>
+        <div id="chat-list" class="chat-list"></div>
+
+        <div class="sidebar-spacer"></div>
+        <div class="stats glass-soft">
+          <div class="stat"><span id="stat-mc">0</span><small>model calls</small></div>
+          <div class="stat"><span id="stat-tc">0</span><small>tool calls</small></div>
+        </div>
+        <button id="btn-open-chat" class="chat-link" disabled>
+          <span id="open-chat-text">No chat yet</span>
+          <svg viewBox="0 0 16 16"><path d="M4.5 11.5l7-7M6 4.5h5.5V10" /></svg>
+        </button>
+      </aside>
+
+      <!-- main column -->
+      <main class="main-col">
+        <section class="chat glass">
+          <div class="chat-head">
+            <div class="status-wrap">
+              <span id="status-dot" class="dot"></span>
+              <span id="status-text" class="status-text">Ready</span>
+            </div>
+            <div class="head-right">
+              <div id="build-pill" class="build-pill hidden">
+                <span class="bp-bar"><i id="build-fill"></i></span>
+                <span id="build-label">Building</span>
+              </div>
+              <span id="chat-model-chip" class="chip hidden"></span>
+            </div>
+          </div>
+          <div id="transcript" class="transcript" tabindex="0"></div>
+          <button id="btn-bottom" class="to-bottom hidden" title="Scroll to bottom">
+            <svg viewBox="0 0 16 16"><path d="M8 3v10M4 9l4 4 4-4" /></svg>
+          </button>
+        </section>
+
+        <section class="composer glass" id="composer">
+          <div class="mode-row">
+            <div class="seg" id="mode-seg" role="tablist" aria-label="Mode">
+              <button class="seg-btn active" data-mode="task" title="Quick task: one prompt, the agent works until done">
+                <svg viewBox="0 0 16 16"><path d="M5 3.2l8 4.8-8 4.8V3.2z" /></svg>
+                Task
+              </button>
+              <button class="seg-btn" data-mode="build" title="Build: plan → milestones → verify → review">
+                <svg viewBox="0 0 16 16"><path d="M2.6 13.4l.6-3L11 2.6l2.4 2.4-7.8 7.8-3 .6zM9.6 4l2.4 2.4" /></svg>
+                Build
+              </button>
+            </div>
+            <span id="mode-hint" class="mode-hint">one shot — the agent works until the task is done</span>
+          </div>
+          <textarea id="input" rows="1" placeholder="Describe a task…  e.g. build a 3D portfolio site and fetch the fonts locally" spellcheck="false"></textarea>
+          <div class="composer-row">
+            <span class="hint">Shift+Enter — new line</span>
+            <div class="composer-btns">
+              <button id="btn-stop" class="btn ghost danger" disabled>
+                <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.6" /></svg>
+                Stop
+              </button>
+              <button id="btn-run" class="btn primary">
+                <svg viewBox="0 0 16 16"><path d="M5 3.2l8 4.8-8 4.8V3.2z" /></svg>
+                <span id="run-label">Run task</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <div id="splitter" class="splitter" title="Drag to resize the preview pane"></div>
+
+      <!-- right panel: preview / files -->
+      <aside class="right glass" id="right-panel">
+        <div class="right-head">
+          <div class="seg small" id="right-tabs">
+            <button class="seg-btn active" data-tab="preview">
+              <svg viewBox="0 0 16 16"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2" /><path d="M1.8 6h12.4" /></svg>
+              Preview
+            </button>
+            <button class="seg-btn" data-tab="files">
+              <svg viewBox="0 0 16 16"><path d="M1.8 4.4c0-.7.6-1.3 1.3-1.3h3l1.3 1.5h5.5c.7 0 1.3.6 1.3 1.3v5.7c0 .7-.6 1.3-1.3 1.3H3.1c-.7 0-1.3-.6-1.3-1.3V4.4z" /></svg>
+              Files
+            </button>
+          </div>
+          <div class="right-tools">
+            <span id="preview-path" class="preview-path" title="">—</span>
+            <button id="btn-reload" class="icon-btn small" title="Reload preview">
+              <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v3h-3" /></svg>
+            </button>
+            <button id="btn-open-preview" class="icon-btn small" title="Open preview in browser">
+              <svg viewBox="0 0 16 16"><path d="M4.5 11.5l7-7M6 4.5h5.5V10" /></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="right-body">
+          <div id="tab-preview" class="tab-pane active">
+            <div class="preview-wrap">
+              <iframe id="preview-frame" class="hidden" title="Live preview" src="about:blank"></iframe>
+              <div id="preview-empty" class="preview-empty">
+                <div class="pe-ico">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="15" rx="3" /><path d="M3 9h18M7 6.6h.01M9.6 6.6h.01" /></svg>
+                </div>
+                <b>Live preview</b>
+                <span>Generate a site — the workspace <code>index.html</code> shows up here automatically. Files you click in the Files tab open here too.</span>
+              </div>
+            </div>
+            <div id="preview-errors" class="preview-errors hidden"></div>
+          </div>
+
+          <div id="tab-files" class="tab-pane">
+            <div class="files-toolbar">
+              <span id="files-hint" class="files-hint">Click a file to preview · drag it into the composer to attach its path</span>
+              <button id="btn-files-refresh" class="icon-btn small" title="Refresh files">
+                <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v3h-3" /></svg>
+              </button>
+            </div>
+            <div id="file-tree" class="file-tree"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- confirm modal -->
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass">
+      <div class="modal-title">
+        <span class="warn-ico">
+          <svg viewBox="0 0 20 20"><path d="M10 3l8 14H2L10 3z" /><path d="M10 8.5v3.5M10 14.4v.2" /></svg>
+        </span>
+        Confirm destructive command
+      </div>
+      <div class="modal-sub">The agent wants to run a shell command that could delete or change things outside the normal edit flow.</div>
+      <pre id="modal-cmd" class="modal-cmd"></pre>
+      <div class="modal-actions">
+        <button id="modal-deny" class="btn ghost">Cancel</button>
+        <button id="modal-allow" class="btn primary">Allow once</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- auth modal (cookies / sessions) -->
+  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card auth-card">
+      <div class="modal-title">
+        <span class="warn-ico blue">
+          <svg viewBox="0 0 20 20"><circle cx="6.4" cy="10" r="3.4" /><path d="M9.8 10h7.7M14.6 10v3M17 10v2.2" /></svg>
+        </span>
+        <span id="auth-title">Connect your account</span>
+      </div>
+      <div id="auth-sub" class="modal-sub">gagaa uses your own Perplexity and DeepSeek accounts — no API key. Paste a fresh session and it gets verified live before anything is saved. With the gagaa browser extension installed, logging in on perplexity.ai or chat.deepseek.com pushes the fresh session here automatically.</div>
+
+      <div class="auth-status">
+        <div class="auth-row" id="auth-row-pplx">
+          <span class="auth-dot" id="auth-dot-pplx"></span>
+          <span class="auth-name">Perplexity</span>
+          <span class="auth-meta" id="auth-pplx-meta">checking…</span>
+        </div>
+        <div class="auth-row" id="auth-row-ds">
+          <span class="auth-dot" id="auth-dot-ds"></span>
+          <span class="auth-name">DeepSeek</span>
+          <span class="auth-meta" id="auth-ds-meta">checking…</span>
+        </div>
+        <div class="auth-row" id="auth-row-ext">
+          <span class="auth-dot" id="auth-dot-ext"></span>
+          <span class="auth-name">Browser sync</span>
+          <span class="auth-meta" id="auth-ext-meta">extension not paired</span>
+        </div>
+      </div>
+
+      <div class="seg small auth-tabs" id="auth-tabs" role="tablist" aria-label="Account">
+        <button type="button" class="seg-btn active" data-mode="perplexity" role="tab">Perplexity cookie</button>
+        <button type="button" class="seg-btn" data-mode="deepseek" role="tab">DeepSeek token</button>
+      </div>
+
+      <div class="auth-field" id="auth-field-pplx">
+        <span class="auth-help">On <code>perplexity.ai</code>: F12 → Application → Cookies → copy the value of <code>__Secure-next-auth.session-token</code>. A bare token, a full cookie line, or a cookie-export JSON all work.</span>
+      </div>
+      <div class="auth-field hidden" id="auth-field-ds">
+        <span class="auth-help">On <code>chat.deepseek.com</code>: F12 → Console → run <code>localStorage.getItem("userToken")</code> → paste the <code>"value"</code> here.</span>
+      </div>
+
+      <textarea id="auth-input" class="auth-input" rows="3" placeholder="Paste your cookie or token…" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <div id="auth-error" class="auth-error hidden"></div>
+
+      <div class="modal-actions auth-actions">
+        <button id="auth-close" class="btn ghost">Close</button>
+        <button id="auth-use-ds" class="btn ghost hidden">Continue with DeepSeek</button>
+        <button id="auth-verify" class="btn primary">Verify &amp; continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- settings modal (fallback chain) -->
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass wide">
+      <div class="modal-title">
+        <span class="warn-ico blue">
+          <svg viewBox="0 0 20 20"><path d="M10 2.5l6.5 3.8v7.4L10 17.5l-6.5-3.8V6.3L10 2.5z" /><path d="M10 7v6M7 10h6" /></svg>
+        </span>
+        Settings
+      </div>
+      <div class="modal-sub">If the selected model fails (insufficient credits, blocked, unavailable), the agent automatically retries with the next model in this chain.</div>
+      <div class="section-label">Fallback chain (in order)</div>
+      <div id="fallback-list" class="fallback-list"></div>
+      <div class="fallback-add">
+        <input id="fallback-add-input" list="model-datalist" placeholder="Add a model id or label…" autocomplete="off" spellcheck="false" />
+        <datalist id="model-datalist"></datalist>
+        <button id="fallback-add-btn" class="btn ghost small">Add</button>
+      </div>
+      <div class="modal-actions">
+        <button id="settings-cancel" class="btn ghost">Close</button>
+        <button id="settings-save" class="btn primary">Save fallback chain</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-card glass">
+      <svg viewBox="0 0 24 24"><path d="M12 16V5M7.5 9.5L12 5l4.5 4.5M4 17.5v1.2A1.8 1.8 0 0 0 5.8 20.5h12.4a1.8 1.8 0 0 0 1.8-1.8v-1.2" /></svg>
+      <b>Drop files to attach their paths</b>
+      <span>Files outside the workspace are copied into <code>attachments/</code></span>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+tunnel: gagaa-webchat
+credentials-file: C:\Users\Lunarose\.cloudflared\14a59948-f426-47d0-9133-1ba685ff160d.json
+ingress:
+  - hostname: gagaa.rosendevs.qzz.io
+    service: http://127.0.0.1:8742
+  - hostname: chat.rosendevs.qzz.io
+    service: http://127.0.0.1:8742
+  - service: http_status:404

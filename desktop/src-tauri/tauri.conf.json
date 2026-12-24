@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "gagaa",
+  "version": "0.2.0",
+  "identifier": "ai.gagaa.desktop",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "gagaa",
+        "width": 1260,
+        "height": 860,
+        "minWidth": 1040,
+        "minHeight": 700,
+        "center": true,
+        "decorations": false,
+        "transparent": false,
+        "shadow": true,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "publisher": "gagaa",
+    "shortDescription": "coding agent over perplexity.ai and deepseek",
+    "longDescription": "gagaa - a single-exe desktop coding agent that drives your own perplexity.ai or chat.deepseek.com account through its web session, with workspace tools, model chooser and live preview."
+  }
+}

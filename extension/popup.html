@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>gagaa session sync</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="head">
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" width="22" height="22" />
+      <span>gagaa session sync</span>
+    </div>
+    <span id="pair-pill" class="pill wait">checking…</span>
+  </header>
+
+  <section class="card">
+    <div class="row">
+      <span id="dot-pplx" class="dot wait"></span>
+      <span class="name">Perplexity</span>
+      <span id="meta-pplx" class="meta">checking…</span>
+    </div>
+    <div class="row">
+      <span id="dot-ds" class="dot wait"></span>
+      <span class="name">DeepSeek</span>
+      <span id="meta-ds" class="meta">checking…</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div id="last-line" class="last">No sync yet — log in on perplexity.ai or chat.deepseek.com.</div>
+    <div id="last-sub" class="last-sub">&nbsp;</div>
+  </section>
+
+  <div class="actions">
+    <button id="btn-sync" class="btn primary">Sync now</button>
+    <button id="btn-pplx" class="btn">Perplexity</button>
+    <button id="btn-ds" class="btn">DeepSeek</button>
+  </div>
+
+  <label class="toggle">
+    <input id="chk-auto" type="checkbox" checked />
+    <span>Auto-sync while gagaa is open</span>
+  </label>
+
+  <footer class="foot">
+    Pairs automatically with <code>gagaa.exe</code> on <code>127.0.0.1:8791–8799</code>. Sessions are verified live by gagaa before saving.
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0c0f" />
+  <title>gagaa chat</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <!-- login -->
+  <div id="gate" class="gate">
+    <div class="gate-card">
+      <div class="gate-mark"><span class="mark"></span></div>
+      <h1>gagaa chat</h1>
+      <p>Private chat room. Enter the access code to continue.</p>
+      <form id="gate-form" autocomplete="off">
+        <input id="gate-code" type="password" placeholder="Access code" autocomplete="off" spellcheck="false" maxlength="64" />
+        <button type="submit" class="btn primary">Enter</button>
+      </form>
+      <div id="gate-err" class="gate-err"></div>
+      <div class="gate-foot">Chat only — no tools, no files, nothing touches your computer.</div>
+    </div>
+  </div>
+
+  <!-- app -->
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="top-left">
+        <span class="mark small"></span>
+        <span class="brand">gagaa</span>
+        <span class="brand-sub">chat</span>
+        <span id="online" class="online" title="Connected"></span>
+      </div>
+      <div class="top-right">
+        <div class="seg" id="provider-seg" role="tablist" aria-label="Provider">
+          <button type="button" class="seg-btn active" data-provider="perplexity">Perplexity</button>
+          <button type="button" class="seg-btn" data-provider="deepseek">DeepSeek</button>
+        </div>
+        <div class="pick">
+          <select id="model" aria-label="Model"></select>
+        </div>
+        <button id="btn-new" class="btn ghost small" title="Start a new chat">
+          <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
+          New chat
+        </button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <div id="scroll" class="scroll">
+        <div id="messages" class="messages">
+          <section class="hero" id="hero">
+            <div class="hero-mark"><span class="mark big"></span></div>
+            <h1>What&rsquo;s on your mind?</h1>
+            <p>Plain chat, powered by the selected provider. No tools, no agents. Pick a model above and type below.</p>
+          </section>
+        </div>
+      </div>
+      <div id="to-bottom" class="to-bottom hidden" title="Scroll to bottom">
+        <svg viewBox="0 0 16 16"><path d="M8 3v10M4 9l4 4 4-4" /></svg>
+      </div>
+    </main>
+
+    <footer class="composer-wrap">
+      <div id="composer" class="composer">
+        <div id="attachments" class="attachments hidden"></div>
+        <textarea id="input" rows="1" placeholder="Message gagaa…" spellcheck="false" autocomplete="off"></textarea>
+        <div class="composer-row">
+          <div class="composer-left">
+            <button id="btn-attach" class="btn ghost small icon-btn-att" title="Attach images or files (max 20 MB)">
+              <svg viewBox="0 0 16 16"><path d="M11.6 4.4l-6.1 6.1a1.9 1.9 0 1 0 2.7 2.7l6.1-6.1a3.1 3.1 0 0 0-4.4-4.4L3.7 8.9a4.3 4.3 0 0 0 6.1 6.1l4.6-4.6" /></svg>
+            </button>
+            <input id="file-input" type="file" multiple hidden />
+            <span class="hint">Enter to send · Shift + Enter newline · paste or drop files</span>
+          </div>
+          <div class="composer-btns">
+            <button id="btn-stop" class="btn ghost danger hidden" title="Stop generating">
+              <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.6" /></svg>
+              Stop
+            </button>
+            <button id="btn-send" class="btn primary" title="Send">
+              <svg class="send-ico" viewBox="0 0 16 16"><path d="M3 8h9M8.5 3.5L13 8l-4.5 4.5" /></svg>
+              Send
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="foot">gagaa chat · chat only · <span id="model-foot">—</span></div>
+    </footer>
+  </div>
+
+  <!-- built-in file viewer (pdf / image / text / media) -->
+  <div id="viewer" class="viewer hidden" role="dialog" aria-modal="true" aria-label="File viewer">
+    <div class="viewer-card">
+      <div class="viewer-head">
+        <span class="viewer-ico" id="viewer-ico"></span>
+        <div class="viewer-title-wrap">
+          <span class="viewer-title" id="viewer-title">file</span>
+          <span class="viewer-sub" id="viewer-sub"></span>
+        </div>
+        <button type="button" id="viewer-zoom-out" class="btn ghost small hidden" title="Zoom out">−</button>
+        <button type="button" id="viewer-zoom-in" class="btn ghost small hidden" title="Zoom in">+</button>
+        <a id="viewer-open" class="btn ghost small hidden" target="_blank" rel="noopener">Open in tab</a>
+        <a id="viewer-dl" class="btn primary small" download>Download</a>
+        <button type="button" id="viewer-close" class="btn ghost small" title="Close (Esc)">✕</button>
+      </div>
+      <div class="viewer-body" id="viewer-body"></div>
+    </div>
+  </div>
+
+  <button type="button" id="update-pill" class="update-pill hidden" title="A new version is available">↻ New version — reload</button>
+
+  <div id="toasts" class="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>
