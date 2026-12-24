@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gagaa - a coding agent driven straight from perplexity.ai (no API key).
+"""geepsick - a coding agent driven straight from perplexity.ai (no API key).
 
 Every new session opens a NEW chat on perplexity.ai in your own account and
 uses the website's model (pick any: Claude Sonnet 5.5, Gemini 4 Neon,
@@ -62,9 +62,11 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
-BASE_RULES = """You are gagaa, an autonomous coding agent. Your tools run directly on the user's own computer inside the workspace folder below: you can read, write, edit, download and execute real files there. The workspace is real and exists. Never tell the user you cannot reach it.
+BASE_RULES = """You are geepsick, an autonomous coding agent. Your tools run directly on the user's own computer inside the workspace folder below: you can read, write, edit, download and execute real files there. The workspace is real and exists. Never tell the user you cannot reach it.
 
 ## Operating rules
+- A new chat starts from scratch: the workspace below is just a folder. Read its files when the task is about them; do not assume anything is there.
+- For a greeting, a plain question or general chat that needs no files or commands, answer directly in plain text with no tool call. Do not tour or list the workspace unless it helps the task.
 - Inspect first: list_dir / read_file / grep the relevant files before changing anything. Never guess file contents.
 - Prefer small exact edits (edit_file) over rewriting whole files (write_file).
 - After changing code, run the cheapest useful check (build, lint, test, or a syntax check) and report what you ran and what it returned.
@@ -101,7 +103,7 @@ Rules (strict):
 """
 
 NUDGE_TEXT = """STOP - you replied without a `tool` block, so nothing happened on the user's computer.
-You are gagaa, the coding agent. Your tools run directly on the user's PC inside the workspace folder. Never say you cannot reach a folder and never tell the user to copy files.
+You are geepsick, the coding agent. Your tools run directly on the user's PC inside the workspace folder. Never say you cannot reach a folder and never tell the user to copy files.
 Reply now with ONLY one fenced `tool` block and nothing else, for example:
 ```tool
 {{"name": "list_dir", "arguments": {{"path": "."}}}}
@@ -121,9 +123,12 @@ def looks_like_skipped_tools(text: str) -> bool:
     t = (text or "").strip()
     if not t:
         return False
-    if len(t) > 320:
+    if any(rx.search(t) for rx in _SKIP_PATTERNS):
         return True
-    return any(rx.search(t) for rx in _SKIP_PATTERNS)
+    # A long plain-text reply about files/commands without any tool block usually means the
+    # model wrote instructions for the user instead of acting - but only nudge when the task
+    # itself reads like a work request, never for ordinary chat.
+    return False
 
 
 # ---------------------------------------------------------------- helpers
@@ -558,14 +563,9 @@ class Agent:
         self.task_title = task_title
 
     def _brief_blocks(self) -> str:
-        out = ""
-        instructions = _read_optional(HERE / "INSTRUCTIONS.md")
-        memory = _read_optional(HERE / "MEMORY.md")
-        if instructions:
-            out += '\n## Standing brief from the user\'s "gagaa" project (apply when relevant)\n' + instructions + "\n"
-        if memory:
-            out += "\n## Memory about the user\n" + memory + "\n"
-        return out
+        # New chats start from scratch: nothing about the user or other projects is injected.
+        # Anything the agent should know lives in the workspace and is read with tools.
+        return ""
 
     # -------------------------------------------------------------- plumbing
     def _log(self, kind: str, payload: dict[str, Any]) -> None:
@@ -690,16 +690,17 @@ class Agent:
 
     # -------------------------------------------------------------- task loop
     def _first_message(self, task: str) -> str:
-        """Opening message: thread title, system prompt, task, then a hard directive at the end."""
-        title_line = "gagaa coding agent - " + " ".join(task.split())[:90]
+        """Opening message: thread title, system prompt, task, then a conditional directive at the end."""
+        title_line = "geepsick coding agent - " + " ".join(task.split())[:90]
         return (
             title_line
             + "\n\n" + self.system_prompt
             + "\n\n## Task\n" + task
-            + "\n\n## NOW - mandatory first step"
-            + "\nReply with ONE fenced `tool` block and nothing else. Do not describe a plan. Do not write the result in chat."
-            + '\nFor example:  ```tool\n{"name": "list_dir", "arguments": {"path": "."}}\n```'
-            + "\nThe tools run on the user's computer right now - start by inspecting or acting on the workspace."
+            + "\n\n## NOW"
+            + "\n- If this is a greeting, a question or general chat that needs no files or commands: just answer normally in plain text. No tool block, no workspace tour."
+            + "\n- If the task needs files, commands, downloads or the web: start with ONE fenced `tool` block and nothing else (inspect the workspace first when the task refers to existing files). Do not describe a plan. Do not write the result in chat."
+            + '\n  For example:  ```tool\n{"name": "list_dir", "arguments": {"path": "."}}\n```'
+            + "\nThe tools run on the user's computer right now."
         )
 
     def run(self, task: str) -> str | None:
@@ -928,7 +929,7 @@ def do_check(cfg: dict[str, Any]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="agent.py", description="gagaa — coding agent over perplexity.ai")
+    parser = argparse.ArgumentParser(prog="agent.py", description="geepsick — coding agent over perplexity.ai")
     parser.add_argument("task", nargs="*", help="task for the agent; omit for interactive mode")
     parser.add_argument("-d", "--dir", default=".", help="workspace folder the agent may edit (default: current directory)")
     parser.add_argument("-c", "--config", default=str(HERE / "config.json"), help="path to config.json")
@@ -995,7 +996,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    print(f"gagaa | model: {cfg['model']} | workspace: {agent.ws.root}")
+    print(f"geepsick | model: {cfg['model']} | workspace: {agent.ws.root}")
     if isinstance(brain, WebBrain):
         print("each new chat opens a new thread at perplexity.ai; use --resume last to continue the previous one")
 
@@ -1006,7 +1007,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("error: no task given (pass a task as an argument)", file=sys.stderr)
                 return 2
             try:
-                task_text = input("\ngagaa> ").strip()
+                task_text = input("\ngeepsick> ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break

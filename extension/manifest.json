@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "gagaa session sync",
+  "name": "geepsick session sync",
   "version": "1.0.0",
-  "description": "Pairs with the gagaa desktop app and pushes your Perplexity + DeepSeek browser sessions automatically when you log in.",
+  "description": "Pairs with the geepsick desktop app and pushes your Perplexity + DeepSeek browser sessions automatically when you log in.",
   "minimum_chrome_version": "116",
   "permissions": ["cookies", "storage", "alarms", "tabs", "scripting"],
   "host_permissions": [
@@ -15,7 +15,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "gagaa session sync",
+    "default_title": "geepsick session sync",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",

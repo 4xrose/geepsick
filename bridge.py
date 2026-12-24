@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JSON-lines bridge between the gagaa desktop UI (Tauri) and the coding agent.
+"""JSON-lines bridge between the geepsick desktop UI (Tauri) and the coding agent.
 
 The UI writes one JSON object per line to this process's stdin:
     {"cmd": "init"}
@@ -33,7 +33,20 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from paths import HOME as STATE_HOME  # noqa: E402  (writable state; == HERE unless frozen)
+from paths import HOME as STATE_HOME, default_workspace, is_resource_path  # noqa: E402
+
+
+def _clean_workspace(d: Any) -> str:
+    """An existing user folder that is not the app's bundled resource/_MEI dir."""
+    s = str(d or "").strip()
+    if s:
+        try:
+            p = Path(s).expanduser()
+            if p.is_dir() and not is_resource_path(p):
+                return str(p.resolve())
+        except OSError:
+            pass
+    return str(default_workspace())
 
 _PROTO_OUT = sys.stdout.buffer   # raw bytes: the protocol is UTF-8 regardless of the system code page
 try:
@@ -54,7 +67,7 @@ import tools as tb  # noqa: E402
 PREFS = STATE_HOME / "gui_prefs.json"
 ENV_PATH = STATE_HOME / ".env"
 PROVIDERS = ("perplexity", "deepseek")
-TREE_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".gagaa", ".next", ".cache"}
+TREE_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".geepsick", ".next", ".cache"}
 
 
 # ------------------------------------------------------------------ cookie helpers
@@ -163,7 +176,7 @@ def check_provider_auth(provider: str) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ preview server
 # Small script injected into served HTML pages so the UI (and the agent) can SEE runtime errors.
-PREVIEW_INJECT = """<script>(function(){function send(m){try{parent.postMessage({__gagaa:'error',message:String(m).slice(0,300)},'*')}catch(e){}}window.addEventListener('error',function(e){if(!e||!e.message)return;send(e.message+(e.filename?' @ '+String(e.filename).split('/').pop()+':'+e.lineno:''))},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;send('Unhandled rejection: '+(r&&(r.message||r)||r))});var oe=console.error;console.error=function(){try{send('console.error: '+Array.prototype.map.call(arguments,String).join(' '))}catch(e){}return oe.apply(console,arguments)}})();</script>"""
+PREVIEW_INJECT = """<script>(function(){function send(m){try{parent.postMessage({__geepsick:'error',message:String(m).slice(0,300)},'*')}catch(e){}}window.addEventListener('error',function(e){if(!e||!e.message)return;send(e.message+(e.filename?' @ '+String(e.filename).split('/').pop()+':'+e.lineno:''))},true);window.addEventListener('unhandledrejection',function(e){var r=e&&e.reason;send('Unhandled rejection: '+(r&&(r.message||r)||r))});var oe=console.error;console.error=function(){try{send('console.error: '+Array.prototype.map.call(arguments,String).join(' '))}catch(e){}return oe.apply(console,arguments)}})();</script>"""
 
 
 class _PreviewServer(http.server.ThreadingHTTPServer):
@@ -280,7 +293,7 @@ class Bridge:
                 self.model = dweb.MODELS[0]["id"]
         else:
             self.model = str(default_model or self.prefs.get("model") or self.cfg.get("model") or "claude55sonnet")
-        self.workspace = str(self.prefs.get("dir") or HERE)
+        self.workspace = _clean_workspace(self.prefs.get("dir"))
         self.auto_yes = bool(self.prefs.get("auto_yes", False))
         fallback = self.prefs.get("fallback_models") or self.cfg.get("fallback_models") or []
         self.fallback_models = [str(m) for m in fallback if m]
@@ -295,7 +308,7 @@ class Bridge:
         self._approval: tuple[threading.Event, dict] | None = None
         self._approval_lock = threading.Lock()
         self.preview_srv, self.preview_port = start_preview_server()
-        self.preview_srv.workspace = Path(self.workspace) if Path(self.workspace).is_dir() else HERE
+        self.preview_srv.workspace = Path(self.workspace)
         try:
             self.pair_hub: pairhub.PairHub | None = pairhub.start(self.apply_external_tokens)
         except OSError as exc:
@@ -332,9 +345,11 @@ class Bridge:
         self.send(ev="build", kind=kind, payload=payload)
 
     def _set_workspace(self, d: str) -> None:
-        self.workspace = d or str(HERE)
-        p = Path(self.workspace)
-        self.preview_srv.workspace = p if p.is_dir() else HERE
+        new_ws = _clean_workspace(d)
+        if new_ws != self.workspace:
+            self.agent = None   # next run builds a fresh agent rooted in the new folder
+        self.workspace = new_ws
+        self.preview_srv.workspace = Path(self.workspace)
         self.preview_errors = []
 
     def save_prefs(self) -> None:
@@ -562,7 +577,7 @@ class Bridge:
 
     def build_state_payload(self) -> dict[str, Any] | None:
         try:
-            p = Path(self.workspace) / ".gagaa" / "state.json"
+            p = Path(self.workspace) / ".geepsick" / "state.json"
             if p.is_file():
                 st = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(st, dict) and isinstance(st.get("milestones"), list):
@@ -786,13 +801,13 @@ class Bridge:
             pass
         for m in dweb.MODELS:
             add(str(m.get("id") or ""), "deepseek", str(m.get("label") or ""))
-        add("auto", "gagaa", "current selected model")
+        add("auto", "geepsick", "current selected model")
         return out
 
     def _api_route(self, spec: str) -> tuple[str, str]:
         s = (spec or "").strip()
         low = s.lower()
-        if not s or low in ("auto", "gagaa", "gagaa-auto"):
+        if not s or low in ("auto", "geepsick", "geepsick-auto"):
             return self.provider, self.model
         for pref in ("perplexity/", "pplx/"):
             if low.startswith(pref):
@@ -1121,7 +1136,7 @@ class Bridge:
             root = tk.Tk()
             root.withdraw()
             root.attributes("-topmost", True)
-            start = self.workspace if Path(self.workspace).is_dir() else str(HERE)
+            start = self.workspace if Path(self.workspace).is_dir() else _clean_workspace("")
             path = filedialog.askdirectory(title="Choose the workspace folder", initialdir=start) or ""
             root.destroy()
         except Exception as exc:  # noqa: BLE001

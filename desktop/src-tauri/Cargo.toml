@@ -1,8 +1,8 @@
 [package]
-name = "gagaa"
+name = "geepsick"
 version = "0.1.0"
-description = "gagaa - coding agent over perplexity.ai"
-authors = ["gagaa"]
+description = "geepsick - coding agent over perplexity.ai"
+authors = ["geepsick"]
 edition = "2021"
 
 [build-dependencies]

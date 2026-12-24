@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Build harness: turns one big prompt into a plan -> milestone -> verify -> review pipeline.
 
-State lives in the workspace under .gagaa/ so any chat or model can resume it:
-    .gagaa/spec.md     the goal + acceptance criteria
-    .gagaa/plan.md     human-readable checklist
-    .gagaa/state.json  machine state (milestones, done flags, review)
-    .gagaa/review.md   review findings written by the review model
+State lives in the workspace under .geepsick/ so any chat or model can resume it:
+    .geepsick/spec.md     the goal + acceptance criteria
+    .geepsick/plan.md     human-readable checklist
+    .geepsick/state.json  machine state (milestones, done flags, review)
+    .geepsick/review.md   review findings written by the review model
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ PLAN_PROMPT = """You are in BUILD mode. Do not write any code yet - first produc
 MILESTONE_PROMPT = """BUILD mode - milestone {mid} of {total}: {title}
 
 Project: {project}
-Spec: read .gagaa/spec.md if you need details. Full plan: .gagaa/plan.md.
+Spec: read .geepsick/spec.md if you need details. Full plan: .geepsick/plan.md.
 
 Details: {details}
 Acceptance criteria: {acceptance}
@@ -55,13 +55,13 @@ REVIEW_PROMPT = """You are the REVIEWER for the project in this workspace (a sep
 
 Project: {project}
 
-Read the important files (and .gagaa/spec.md), then look for REAL problems the builder missed:
+Read the important files (and .geepsick/spec.md), then look for REAL problems the builder missed:
 - broken logic or JS errors, bad links, missing assets
 - responsiveness/layout issues, accessibility basics
 - security issues (unsafe eval, exposed keys, XSS), performance red flags
 - acceptance criteria from the spec that are not actually met
 
-Write your findings to `.gagaa/review.md` with `write_file` in this exact shape:
+Write your findings to `.geepsick/review.md` with `write_file` in this exact shape:
 # Review
 ## Issues
 - one bullet per concrete issue: file, what is wrong, how to fix it
@@ -72,7 +72,7 @@ Then reply with 2-3 lines summarizing the review. Keep issues realistic and acti
 
 FIX_PROMPT = """BUILD mode - fix milestone {mid}: Address the reviewer's findings.
 
-Read `.gagaa/review.md` and fix every real issue it lists, then verify the project still builds / loads cleanly. Reply short when done.
+Read `.geepsick/review.md` and fix every real issue it lists, then verify the project still builds / loads cleanly. Reply short when done.
 """
 
 
@@ -105,15 +105,15 @@ class BuildSession:
         self.get_preview_errors = get_preview_errors or (lambda: [])
         self.cancel_check = cancel_check or (lambda: False)
         self.agent: agent_mod.Agent | None = None
-        self._log_path = self.workspace / ".gagaa" / EVENTS_LOG
+        self._log_path = self.workspace / ".geepsick" / EVENTS_LOG
 
     # ------------------------------------------------------------ state
     @property
-    def gagaa_dir(self) -> Path:
-        return self.workspace / ".gagaa"
+    def geepsick_dir(self) -> Path:
+        return self.workspace / ".geepsick"
 
     def load_state(self) -> dict[str, Any] | None:
-        f = self.gagaa_dir / "state.json"
+        f = self.geepsick_dir / "state.json"
         if not f.is_file():
             return None
         try:
@@ -125,20 +125,20 @@ class BuildSession:
         return None
 
     def save_state(self, state: dict[str, Any]) -> None:
-        self.gagaa_dir.mkdir(exist_ok=True)
+        self.geepsick_dir.mkdir(exist_ok=True)
         state["updated"] = _now()
-        (self.gagaa_dir / "state.json").write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
+        (self.geepsick_dir / "state.json").write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
         lines = [f"# Plan — {state.get('title', 'Project')}", ""]
         for m in state["milestones"]:
             mark = "x" if m.get("done") else " "
             lines.append(f"- [{mark}] **{m['id']}** {m['title']} — acceptance: {m['acceptance']}")
             if m.get("details"):
                 lines.append(f"  {m['details']}")
-        (self.gagaa_dir / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.geepsick_dir / "plan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def log(self, kind: str, **data: Any) -> None:
         try:
-            self.gagaa_dir.mkdir(exist_ok=True)
+            self.geepsick_dir.mkdir(exist_ok=True)
             with self._log_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"t": _now(), "kind": kind, **data}, ensure_ascii=False) + "\n")
         except OSError:
@@ -148,7 +148,7 @@ class BuildSession:
     def _git(self, *args: str) -> tuple[int, str]:
         try:
             proc = subprocess.run(
-                ["git", "-C", str(self.workspace), "-c", "user.name=gagaa", "-c", "user.email=gagaa@local", *args],
+                ["git", "-C", str(self.workspace), "-c", "user.name=geepsick", "-c", "user.email=geepsick@local", *args],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", timeout=60,
             )
@@ -157,7 +157,7 @@ class BuildSession:
             return 1, str(exc)
 
     def ensure_repo(self) -> bool:
-        """git init the workspace (once) and keep .gagaa/ out of commits. True if git is usable."""
+        """git init the workspace (once) and keep .geepsick/ out of commits. True if git is usable."""
         rc, out = self._git("rev-parse", "--is-inside-work-tree")
         if rc != 0 or "true" not in out:
             rc, out = self._git("init", "-q")
@@ -169,8 +169,8 @@ class BuildSession:
         try:
             exclude.parent.mkdir(parents=True, exist_ok=True)
             current = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
-            if ".gagaa/" not in current:
-                exclude.write_text(current + ("\n" if current and not current.endswith("\n") else "") + ".gagaa/\n", encoding="utf-8")
+            if ".geepsick/" not in current:
+                exclude.write_text(current + ("\n" if current and not current.endswith("\n") else "") + ".geepsick/\n", encoding="utf-8")
         except OSError:
             pass
         return True
@@ -179,7 +179,7 @@ class BuildSession:
         """Snapshot the workspace: a git commit when possible, else a copied folder."""
         if self.ensure_repo():
             rc, out = self._git("add", "-A")
-            rc2, out2 = self._git("commit", "-q", "-m", f"gagaa: {label}", "--allow-empty")
+            rc2, out2 = self._git("commit", "-q", "-m", f"geepsick: {label}", "--allow-empty")
             if rc == 0 and rc2 == 0:
                 rc3, sha = self._git("rev-parse", "--short", "HEAD")
                 cp = {"type": "git", "sha": sha if rc3 == 0 else "", "label": label, "at": _now()}
@@ -189,10 +189,10 @@ class BuildSession:
         # fallback: folder copy
         try:
             stamp = _time.strftime("%Y%m%d-%H%M%S")
-            dest = self.gagaa_dir / "checkpoints" / stamp
+            dest = self.geepsick_dir / "checkpoints" / stamp
             shutil.copytree(
                 self.workspace, dest, dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns(".git", ".gagaa", "node_modules", "__pycache__", ".venv", "dist"),
+                ignore=shutil.ignore_patterns(".git", ".geepsick", "node_modules", "__pycache__", ".venv", "dist"),
             )
             cp = {"type": "copy", "path": str(dest), "label": label, "at": _now()}
             self.emit("checkpoint", cp)
@@ -308,7 +308,7 @@ class BuildSession:
         review_model = chain[1] if len(chain) > 1 else self.model
         agent = self._new_agent(include_plan=False, model=review_model, title="Review · " + str(state.get("title") or "project")[:60])
         agent.run(REVIEW_PROMPT.format(project=state.get("title", "")))
-        review_file = self.gagaa_dir / "review.md"
+        review_file = self.geepsick_dir / "review.md"
         review = ""
         try:
             review = review_file.read_text(encoding="utf-8") if review_file.is_file() else ""
@@ -324,8 +324,8 @@ class BuildSession:
         if clean:
             return None
         fix_id = f"M{len(state['milestones']) + 1}"
-        m = {"id": fix_id, "title": "Fix the reviewer's findings", "details": "See .gagaa/review.md",
-             "acceptance": "every issue in .gagaa/review.md is fixed and the project still builds/loads", "done": False}
+        m = {"id": fix_id, "title": "Fix the reviewer's findings", "details": "See .geepsick/review.md",
+             "acceptance": "every issue in .geepsick/review.md is fixed and the project still builds/loads", "done": False}
         state["milestones"].append(m)
         self.save_state(state)
         self.emit("plan", {"title": state.get("title"), "spec": state.get("spec"), "milestones": state["milestones"],
@@ -381,9 +381,9 @@ class BuildSession:
                                  "title": state.get("title")})
 
     def continue_build(self) -> None:
-        """Resume from .gagaa/state.json without re-planning (autopilot after approval / reopen)."""
+        """Resume from .geepsick/state.json without re-planning (autopilot after approval / reopen)."""
         state = self.load_state()
         if not state:
-            self.emit("build_done", {"ok": False, "reason": "no plan in .gagaa/ — start a new build"})
+            self.emit("build_done", {"ok": False, "reason": "no plan in .geepsick/ — start a new build"})
             return
         self.run(task=None)

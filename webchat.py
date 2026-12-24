@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gagaa chat — a small web chat UI on top of your own Perplexity / DeepSeek accounts.
+"""geepsick chat — a small web chat UI on top of your own Perplexity / DeepSeek accounts.
 
 CHAT ONLY: this server never runs tools, never touches files, and has no workspace access.
 It just forwards your messages to the model and streams the answer back.
@@ -58,7 +58,7 @@ RATE: dict[str, list[float]] = {}
 RATE_LOCK = threading.Lock()
 
 
-UPLOAD_DIR = Path(os.environ.get("TEMP") or "/tmp") / "gagaa_webchat_uploads"
+UPLOAD_DIR = Path(os.environ.get("TEMP") or "/tmp") / "geepsick_webchat_uploads"
 MAX_UPLOAD = 20 * 1024 * 1024
 ALLOWED_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".txt", ".md", ".csv", ".json", ".py", ".js",
                ".ts", ".html", ".css", ".xml", ".yaml", ".yml", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt",
@@ -269,7 +269,7 @@ def run_model(provider: str, model: str, prompt: str, thread: dict[str, Any],
 
 # ---------------------------------------------------------------- http
 class Handler(BaseHTTPRequestHandler):
-    server_version = "gagaa-chat"
+    server_version = "geepsick-chat"
     protocol_version = "HTTP/1.1"
     code: str = ""
     lan: bool = False
@@ -304,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query)
         if q.get("code") and hmac.compare_digest(str(q["code"][0]), self.code):
             return True
-        c = self._cookies().get("gagaa_code") or ""
+        c = self._cookies().get("geepsick_code") or ""
         return bool(c) and hmac.compare_digest(c, self.code)
 
     def _ip(self) -> str:
@@ -373,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
         if not given or not hmac.compare_digest(given, self.code):
             time.sleep(0.4)
             return self._json(401, {"error": "wrong code"})
-        cookie = f"gagaa_code={self.code}; Path=/; HttpOnly; SameSite=Lax; Max-Age={7 * 24 * 3600}"
+        cookie = f"geepsick_code={self.code}; Path=/; HttpOnly; SameSite=Lax; Max-Age={7 * 24 * 3600}"
         return self._json(200, {"ok": True}, {"Set-Cookie": cookie})
 
     def api_config(self) -> None:
@@ -523,7 +523,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(502, {"error": str(exc)[:300]})
             import tempfile
 
-            fd, tmp = tempfile.mkstemp(prefix="gagaa_dl_")
+            fd, tmp = tempfile.mkstemp(prefix="geepsick_dl_")
             os.close(fd)
             try:
                 proc = subprocess.run(
@@ -804,7 +804,7 @@ def run_supervisor(args: argparse.Namespace, host: str, code: str) -> int:
     elif host == "0.0.0.0":
         child_cmd += ["--host", "0.0.0.0"]
     env = os.environ.copy()
-    env["GAGAA_WATCH_CHILD"] = "1"
+    env["GEEPSICK_WATCH_CHILD"] = "1"
     print("  watcher: hot-reload ON (edits to web/ or server code restart the server; tunnel stays up)", flush=True)
     print("  ------------------------------------------------------------", flush=True)
     child: subprocess.Popen | None = None
@@ -851,7 +851,7 @@ def run_supervisor(args: argparse.Namespace, host: str, code: str) -> int:
 
 # ---------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="webchat.py", description="gagaa chat — web chat on your Perplexity/DeepSeek account")
+    ap = argparse.ArgumentParser(prog="webchat.py", description="geepsick chat — web chat on your Perplexity/DeepSeek account")
     ap.add_argument("--port", type=int, default=8731)
     ap.add_argument("--host", default="")
     ap.add_argument("--lan", action="store_true", help="also listen on your local network (0.0.0.0)")
@@ -865,7 +865,7 @@ def main(argv: list[str] | None = None) -> int:
     code = (args.code or "").strip() or "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
     Handler.code = code
     host = args.host or ("0.0.0.0" if (args.lan or args.tunnel) else "127.0.0.1")
-    child_mode = os.environ.get("GAGAA_WATCH_CHILD") == "1"
+    child_mode = os.environ.get("GEEPSICK_WATCH_CHILD") == "1"
 
     if args.watch and not child_mode:
         return run_supervisor(args, host, code)
@@ -888,7 +888,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not child_mode:
         print("")
-        print("  gagaa chat  —  chat only, no tools, no files")
+        print("  geepsick chat  —  chat only, no tools, no files")
         print("  ------------------------------------------------------------")
         print(f"  local:   {url}")
         if host == "0.0.0.0":

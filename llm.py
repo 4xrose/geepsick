@@ -85,7 +85,7 @@ def chat_completion(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "User-Agent": "gagaa-agent/1.0",
+        "User-Agent": "geepsick-agent/1.0",
     }
 
     last_err: LLMError | None = None

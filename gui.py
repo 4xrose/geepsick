@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gagaa GUI - a tkinter front-end for the perplexity.ai-backed coding agent.
+"""geepsick GUI - a tkinter front-end for the perplexity.ai-backed coding agent.
 
 Run:   python gui.py [--dir C:\\path\\to\\project] [--model claude55sonnet]
 Uses only the Python standard library (tkinter ships with Python).
@@ -42,13 +42,13 @@ RED = "#f7768e"
 CYAN = "#7dcfff"
 
 
-class GagaaApp(tk.Tk):
+class GeepsickApp(tk.Tk):
     def __init__(self, cfg: dict, prefs: dict, initial_dir: str | None = None,
                  initial_model: str | None = None):
         super().__init__()
         self.cfg = cfg
         self.prefs = prefs
-        self.title("gagaa  -  coding agent on perplexity.ai")
+        self.title("geepsick  -  coding agent on perplexity.ai")
         self.geometry(str(prefs.get("geometry") or "1140x800"))
         self.minsize(940, 620)
         self.configure(bg=BG)
@@ -214,8 +214,8 @@ class GagaaApp(tk.Tk):
         self.log.see("end")
 
     def _welcome(self, new_chat: bool = False) -> None:
-        self._append(("gagaa coding agent  -  new chat\n" if new_chat else
-                      "gagaa coding agent  -  driven by perplexity.ai (no API key)\n"), "head")
+        self._append(("geepsick coding agent  -  new chat\n" if new_chat else
+                      "geepsick coding agent  -  driven by perplexity.ai (no API key)\n"), "head")
         self._append(
             "1. Pick the workspace folder the agent may read and edit.\n"
             "2. Pick any model from the list (every chat model on your Perplexity account is there).\n"
@@ -355,11 +355,11 @@ class GagaaApp(tk.Tk):
             return
         rec = agent_mod.find_chat("last")
         if not rec:
-            messagebox.showinfo("gagaa", "No previous agent chat was found in the chats folder.", parent=self)
+            messagebox.showinfo("geepsick", "No previous agent chat was found in the chats folder.", parent=self)
             return
         thread = rec.get("thread") or {}
         if not thread:
-            messagebox.showinfo("gagaa", "The last chat has no thread info to resume.", parent=self)
+            messagebox.showinfo("geepsick", "The last chat has no thread info to resume.", parent=self)
             return
         ws = rec.get("workspace")
         if ws and Path(ws).is_dir():
@@ -376,7 +376,7 @@ class GagaaApp(tk.Tk):
         self.agent.chat_path = self.agent.chats_dir / f"{self.agent.chat_id}.json"
         self._update_chat({"url": rec.get("url") or pweb.thread_url(thread), "usage": {}})
         self._clear_log()
-        self._append(f"gagaa coding agent  -  resumed chat {self.agent.chat_id}\n", "head")
+        self._append(f"geepsick coding agent  -  resumed chat {self.agent.chat_id}\n", "head")
         self._append(f"{rec.get('url') or 'no url'}\n\nType a follow-up task; it continues this thread on perplexity.ai.\n\n", "sys")
         self._set_status("Resumed chat. Type a follow-up task.", DIM)
 
@@ -391,15 +391,15 @@ class GagaaApp(tk.Tk):
         try:
             workspace = self._current_dir()
         except OSError as exc:
-            messagebox.showerror("gagaa", f"Bad workspace path: {exc}", parent=self)
+            messagebox.showerror("geepsick", f"Bad workspace path: {exc}", parent=self)
             return
         if not workspace.is_dir():
-            messagebox.showerror("gagaa", f"Workspace folder does not exist:\n{workspace}", parent=self)
+            messagebox.showerror("geepsick", f"Workspace folder does not exist:\n{workspace}", parent=self)
             return
         try:
             self.agent = self._ensure_agent(workspace)
         except (agent_mod.tb.ToolError, pweb.WebError) as exc:
-            messagebox.showerror("gagaa", str(exc), parent=self)
+            messagebox.showerror("geepsick", str(exc), parent=self)
             return
         if not self.agent.task_title:
             self.agent.task_title = task[:80]
@@ -536,7 +536,7 @@ class GagaaApp(tk.Tk):
 
     def _on_close(self) -> None:
         if self.busy:
-            if not messagebox.askyesno("gagaa", "A task is still running. Stop it and close?", parent=self):
+            if not messagebox.askyesno("geepsick", "A task is still running. Stop it and close?", parent=self):
                 return
             pweb.cancel_active()
         self._remember_prefs()
@@ -544,7 +544,7 @@ class GagaaApp(tk.Tk):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="gui.py", description="gagaa GUI")
+    parser = argparse.ArgumentParser(prog="gui.py", description="geepsick GUI")
     parser.add_argument("--dir", help="workspace folder to start with")
     parser.add_argument("--model", help="website model id or label to start with")
     args = parser.parse_args(argv)
@@ -564,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
                 prefs = data
         except (OSError, ValueError):
             prefs = {}
-    app = GagaaApp(cfg, prefs, initial_dir=args.dir, initial_model=args.model)
+    app = GeepsickApp(cfg, prefs, initial_dir=args.dir, initial_model=args.model)
     app.mainloop()
     return 0
 

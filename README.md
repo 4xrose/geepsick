@@ -1,13 +1,13 @@
-# gagaa agent
+# geepsick agent
 
-> **Download:** the single-file desktop app is [`desktop/gagaa.exe`](desktop/gagaa.exe) (Windows, no Python needed).
-> The Chrome extension that keeps gagaa's sessions fresh lives in [`extension/`](extension/README.md).
+> **Download:** the single-file desktop app is [`desktop/geepsick.exe`](desktop/geepsick.exe) (Windows, no Python needed).
+> The Chrome extension that keeps geepsick's sessions fresh lives in [`extension/`](extension/README.md).
 
 A small, dependency-free coding agent for Windows/macOS/Linux (Python 3.10+ and the standard library only).
 Its brain is a model on **perplexity.ai**, driven through your own signed-in session — no API key, no billing.
 Every new session opens a **new chat in your Perplexity account**, so you can watch or continue it on the site.
 
-It was built from the Perplexity project **gagaa** (the AXROSEN 3D portfolio brief, three sessions with three
+It was built from the Perplexity project **geepsick** (the AXROSEN 3D portfolio brief, three sessions with three
 different models). The extracted brief and the three resulting HTML builds are in `project/`.
 
 ## 1. One-time setup
@@ -57,17 +57,17 @@ driven by the Python brain through `bridge.py`):
 
 ### Single exe (no Python needed)
 
-`desktop\gagaa.exe` is one self-contained file: the Tauri shell embeds a PyInstaller-frozen
-`gagaa_bridge.exe` and extracts it on first run. Double-click `desktop\gagaa.bat` or `gagaa.exe`.
+`desktop\geepsick.exe` is one self-contained file: the Tauri shell embeds a PyInstaller-frozen
+`geepsick_bridge.exe` and extracts it on first run. Double-click `desktop\geepsick.bat` or `geepsick.exe`.
 
 ```powershell
 cd C:\Users\Lunarose\Desktop\Projects\agent\desktop
-python build_exe.py          # freeze bridge (PyInstaller) -> tauri build -> desktop\gagaa.exe
-python build_exe.py --bridge # only re-freeze the python bridge (resources\gagaa_bridge.exe)
+python build_exe.py          # freeze bridge (PyInstaller) -> tauri build -> desktop\geepsick.exe
+python build_exe.py --bridge # only re-freeze the python bridge (resources\geepsick_bridge.exe)
 ```
 
 Runtime state (chats, sessions, `gui_prefs.json`, `.env` with your cookies, `bin\`) lives in
-`%LOCALAPPDATA%\gagaa` (override with `GAGAA_HOME`). Dev escape hatch: set `GAGAA_AGENT_DIR` to this
+`%LOCALAPPDATA%\geepsick` (override with `GEEPSICK_HOME`). Dev escape hatch: set `GEEPSICK_AGENT_DIR` to this
 folder to run `bridge.py` with system Python instead of the embedded bridge.
 
 ### Dev build
@@ -75,12 +75,12 @@ folder to run `bridge.py` with system Python instead of the embedded bridge.
 ```powershell
 cd C:\Users\Lunarose\Desktop\Projects\agent\desktop
 npm install
-npm run build          # -> src-tauri\target\release\gagaa.exe (front-end only, no embedded bridge)
+npm run build          # -> src-tauri\target\release\geepsick.exe (front-end only, no embedded bridge)
 # or, during development:
 npm run dev
 ```
 
-Already built? Just run `desktop\gagaa.exe` (or `desktop\src-tauri\target\release\gagaa.exe` for a dev build).
+Already built? Just run `desktop\geepsick.exe` (or `desktop\src-tauri\target\release\geepsick.exe` for a dev build).
 
 ### Session check & cookie popup
 
@@ -96,12 +96,13 @@ On startup the bridge checks both sessions live (`perplexity` and `deepseek`):
 
 What's in it:
 
-- **Clean dark design (v4)** — flat surfaces (`#0a0b0e` app, `#111318` panels, `#161920` raised),
-  hairline 1px borders, one indigo accent (`#7c8bff`) for primary actions/active states, crisp text,
-  12px panel radius, custom frameless titlebar with min / max / close, and a small geometric "g" orb mark.
-  Everything is vector/DOM, so it stays crisp on any DPI.
+- **Sleek dark design (v6)** — layered charcoal surfaces, indigo accent, hairline borders, 18px glass
+  panels, frameless titlebar with min / max / close, and a small geometric orb mark. Everything is
+  vector/DOM, so it stays crisp on any DPI.
 - **Three-column layout** — sidebar (models, fallback chain, workspace, chat history), chat + composer, and
   a resizable right panel with **Preview** and **Files** tabs (drag the splitter to resize).
+  Both side panels **collapse smoothly**: the titlebar buttons (or `Ctrl+B` for the sidebar,
+  `Ctrl+Shift+B` for the preview panel) animate them in/out; the state is remembered in localStorage.
 - **Model selector with icons + search + provider switch** — a popover with two provider tabs,
   **Perplexity** | **DeepSeek**, then a search box and the model list of that provider. Each row has a
   coloured provider badge plus label and id; type to filter, Enter picks the first match, Esc closes.
@@ -120,7 +121,7 @@ What's in it:
   browser" button. A tiny script is injected into served HTML so runtime JS errors, unhandled rejections and
   `console.error` calls appear in a red bar under the preview **and are handed to the build harness as
   verification input** (the agent gets one focused fix pass for them).
-- **File explorer** — tree of the workspace (skips `.git`, `node_modules`, `.gagaa`...), folders collapse,
+- **File explorer** — tree of the workspace (skips `.git`, `node_modules`, `.geepsick`...), folders collapse,
   click a file to preview it, **drag a file into the composer** to insert its path as context.
 - **Drag & drop** — drop files from Explorer/Finder onto the window: files inside the workspace keep their
   relative path; files outside are copied into `attachments/` and their new path is inserted.
@@ -133,7 +134,7 @@ What's in it:
 - **Build panel** — when a build runs, a pill shows `Build n/N` progress; the transcript shows a plan card
   (title, spec, milestone checklist with live status, **Reject / Approve & build** buttons). After approval
   (or on **Continue build** after a restart/rejection) the harness works through the milestones on its own.
-  State persists in `.gagaa/` inside the workspace so closing the app or switching models loses nothing.
+  State persists in `.geepsick/` inside the workspace so closing the app or switching models loses nothing.
 - **Done feedback** — a soft chime, taskbar flash and toast when a task or build finishes.
 - **Transcript details** — markdown rendering (headings, lists, bold, inline code, code blocks with Copy),
   tool calls as amber lines with spinner → ✓/✗ result, notes for nudges / fallback switches / review findings.
@@ -142,9 +143,14 @@ What's in it:
 - **Open chat on perplexity.ai** (sidebar, bottom) opens the current thread in your browser.
 - **New chat** clears the transcript and starts a fresh thread on perplexity.ai for the next task;
   **Resume** continues the last thread. Follow-ups without New chat stay in the same thread.
-- Persistent workspace / model / fallback chain / splitter width in `gui_prefs.json` (+ localStorage).
+  A new chat starts from scratch: nothing is injected about the user or older projects, the default
+  workspace is an empty `%LOCALAPPDATA%\geepsick\workspace` folder (never the exe's `_MEI` temp dir),
+  and greetings/plain questions are answered directly without a tool call or workspace tour. The agent
+  reads the workspace files with its tools only when the task calls for it.
+- Persistent workspace / model / fallback chain / splitter width / panel collapse state in
+  `gui_prefs.json` (+ localStorage).
 
-### Build harness (`.gagaa/` + `build.py`)
+### Build harness (`.geepsick/` + `build.py`)
 
 One prompt can't reliably produce a production-grade app, so **Build** turns it into a pipeline:
 
@@ -153,18 +159,18 @@ One prompt can't reliably produce a production-grade app, so **Build** turns it 
 2. **Approve** — the plan card waits for **Approve & build** / **Reject** (skipped when Auto is on, or when using
    `--yes`; `Continue build` never asks again).
 3. For every unfinished milestone, in a **fresh chat with its own focused prompt**:
-   - **checkpoint** — `git init` once (kept out of commits via `.git/info/exclude` for `.gagaa/`), commit before,
-     commit after; falls back to folder copies in `.gagaa/checkpoints/` if git is missing;
+   - **checkpoint** — `git init` once (kept out of commits via `.git/info/exclude` for `.geepsick/`), commit before,
+     commit after; falls back to folder copies in `.geepsick/checkpoints/` if git is missing;
    - the agent implements only that milestone with the normal tools;
    - **verify** — if the live preview reports JS errors, the same agent gets one fix message; milestone passes
-     only if the agent finished and no preview errors remain; checkbox updated in `.gagaa/plan.md` + `state.json`.
+     only if the agent finished and no preview errors remain; checkbox updated in `.geepsick/plan.md` + `state.json`.
 4. **Review** — once all milestones are done, a **different model** (second in the fallback chain) reads the
-   project and writes `.gagaa/review.md` (issues list or `NO ISSUES`). If it lists real issues, a fix milestone
+   project and writes `.geepsick/review.md` (issues list or `NO ISSUES`). If it lists real issues, a fix milestone
    is appended and built.
 5. **Done** — status, toast, chime, taskbar flash; `build.jsonl` logs every phase.
 
 Build mode lives in the desktop app (`bridge.py` command `run` with `mode: "build"` / `"continue_build"`;
-`approve_plan`). The CLI (`agent.py`) is Task mode; the files in `.gagaa/` are plain markdown/JSON you can read
+`approve_plan`). The CLI (`agent.py`) is Task mode; the files in `.geepsick/` are plain markdown/JSON you can read
 or edit by hand.
 
 ### Stability details
@@ -206,7 +212,7 @@ first step" directive that repeats the tool-block requirement right where the mo
 
 System rules (abridged):
 
-- You are gagaa, an autonomous coding agent. **Your tools run directly on the user's own computer** inside the
+- You are geepsick, an autonomous coding agent. **Your tools run directly on the user's own computer** inside the
   workspace folder; the workspace is real. Never say you cannot reach it; never tell the user to copy files.
 - Inspect before editing (`list_dir` / `read_file` / `grep`), prefer `edit_file` for small changes, run the
   cheapest check after changing code, use `fetch_url` to download assets instead of asking the user.
@@ -257,18 +263,18 @@ refused unless you confirm them (or pass `--yes`).
 ```
 agent/
   bridge.py        JSON-lines bridge between the Tauri UI and the agent (stdin commands / stdout events)
-  paths.py         resource dir (sys._MEIPASS when frozen) vs writable HOME (GAGAA_HOME / %LOCALAPPDATA%\gagaa)
+  paths.py         resource dir (sys._MEIPASS when frozen) vs writable HOME (GEEPSICK_HOME / %LOCALAPPDATA%\geepsick)
   webchat.py       web chat server (chat-only public UI, SSE, sessions, --watch supervisor, tunnel)
   pairhub.py       loopback pairing hub for the Chrome extension (127.0.0.1:8791-8799, /ping /pair /sync /status)
-  extension/       Chrome MV3 extension "gagaa session sync" (manifest, background.js, popup, icons)
+  extension/       Chrome MV3 extension "geepsick session sync" (manifest, background.js, popup, icons)
   web/             web chat frontend (index.html, app.css, app.js)
   desktop/         Tauri 2 desktop app (Rust shell + HTML/CSS/JS front-end)
-    build_exe.py   single-exe pipeline: freeze bridge -> tauri build -> desktop\gagaa.exe
-    gagaa.bat      double-click launcher for the built exe
-    gagaa.exe      the shipped single-file app (no Python install needed)
+    build_exe.py   single-exe pipeline: freeze bridge -> tauri build -> desktop\geepsick.exe
+    geepsick.bat      double-click launcher for the built exe
+    geepsick.exe      the shipped single-file app (no Python install needed)
     ui/            index.html, styles.css, app.js (clean dark UI + auth cookie popup)
     src-tauri/     Cargo project: src/main.rs spawns the embedded bridge, forwards events, window controls, open_url
-                   target\release\gagaa.exe   <- dev build output
+                   target\release\geepsick.exe   <- dev build output
   gui.py           tkinter fallback UI (python gui.py)
   agent.py         CLI, chooser, agent loop, pre-prompt, text tool protocol + nudge
   pweb.py          perplexity.ai web client (SSE ask, follow-up, model list, session check, cancel)
@@ -277,8 +283,8 @@ agent/
   tools.py         workspace tools + schemas (incl. fetch_url)
   llm.py           optional API backend (OpenAI-compatible chat completions)
   config.json      defaults (backend, model, limits, enforce_tools, max_nudges)
-  INSTRUCTIONS.md  standing brief extracted from the gagaa project (AXROSEN)
-  MEMORY.md        account memory (user context)
+  INSTRUCTIONS.md  reference brief from the original project (not injected into prompts any more)
+  MEMORY.md        reference account notes (not injected into prompts any more)
   .env             your session cookie (private; created for you)
   .env.example     template
   project/         raw project export + sessions/*.json
@@ -292,8 +298,8 @@ agent/
 
 Building the desktop app needs Node + Rust (`rustup`, MSVC build tools) + Python with PyInstaller for the
 single exe. Rebuilding after a bridge change: `python desktop\build_exe.py` (full, ~2 min); UI-only changes:
-`cd desktop && npm run build` then copy `src-tauri\target\release\gagaa.exe` over `desktop\gagaa.exe` (~20 s).
-`python desktop\build_exe.py --bridge` only re-freezes `src-tauri\resources\gagaa_bridge.exe`.
+`cd desktop && npm run build` then copy `src-tauri\target\release\geepsick.exe` over `desktop\geepsick.exe` (~20 s).
+`python desktop\build_exe.py --bridge` only re-freezes `src-tauri\resources\geepsick_bridge.exe`.
 
 ## 8. Config (`config.json`)
 
@@ -316,7 +322,7 @@ single exe. Rebuilding after a bridge change: `python desktop\build_exe.py` (ful
   perplexity.ai invalidates it — then paste a fresh token.
 - Each model call is one message in the Perplexity chat, so long tasks also burn your normal website usage limits.
   The Copilot answers may include "Step 1:" style headings; that's the site's own formatting and harmless.
-- The chat title in your Perplexity sidebar starts with "gagaa coding agent - <task>".
+- The chat title in your Perplexity sidebar starts with "geepsick coding agent - <task>".
 - No streaming to the terminal is shown beyond a one-line progress tail (the final answer is printed at the end).
 - `run_shell` timeout kills the shell process; on Windows a stubborn child process may outlive it.
 - The `api` backend still works exactly as before if you ever get an API key: `--backend api`.
@@ -339,6 +345,9 @@ The desktop app can use **your own chat.deepseek.com account** instead of Perple
 - **Flow (`dweb.py`):** `create_session` -> `create_pow_challenge` -> solve (Node) -> `POST /api/v0/chat/completion`
   (SSE: `fragments` snapshots + `APPEND` deltas, THINK/RESPONSE fragment types) -> `session_id` + last
   `message_id` kept in the chat record for follow-up turns (`parent_message_id`). Multi-turn memory verified.
+  If DeepSeek rejects a stored parent (`biz_code 26`, `invalid message id`), `ask()` looks up the latest
+  ASSISTANT `message_id` via `/api/v0/chat/history_messages` and retries once; if the session is still
+  broken it opens a fresh DeepSeek session automatically and reports the real `biz_msg` + toast text.
 - **What works:** Task mode fully (tool protocol, nudges, streaming progress, chat history, resume).
   **Build mode requires the Perplexity provider** (the harness reviewer/fallback chain is Perplexity-specific);
   the bridge answers with a toast if you press Build while on DeepSeek. Fallback chain is Perplexity-only.
@@ -357,13 +366,13 @@ python webchat.py --port 8742 --lan --tunnel --code <your-code>
 
 - `--lan` also listens on the Wi-Fi (prints `http://<lan-ip>:<port>/?code=...`).
 - `--tunnel` also exposes a public https URL:
-  - if `webchat_tunnel.yml` exists (named Cloudflare tunnel `gagaa-webchat` → `https://gagaa.rosendevs.qzz.io`,
-    created 2026-12-23 with the account's own cloudflared login; DNS record `gagaa.rosendevs.qzz.io` added to
+  - if `webchat_tunnel.yml` exists (named Cloudflare tunnel `geepsick-webchat` → `https://geepsick.rosendevs.qzz.io`,
+    created 2026-12-23 with the account's own cloudflared login; DNS record `geepsick.rosendevs.qzz.io` added to
     the `rosendevs.qzz.io` zone). The file hard-codes `service: http://127.0.0.1:8742` — keep the port at 8742.
   - otherwise falls back to a `trycloudflare.com` quick tunnel.
-- The share link is `https://gagaa.rosendevs.qzz.io/?code=<your-code>` (the `code` query logs the visitor in and
+- The share link is `https://geepsick.rosendevs.qzz.io/?code=<your-code>` (the `code` query logs the visitor in and
   is stripped from the address bar). Without `--code` a random 8-character code is generated and printed.
-- **Auth**: HttpOnly cookie `gagaa_code` (7 days) set by `POST /api/login {code}` or the `?code=` link. Every
+- **Auth**: HttpOnly cookie `geepsick_code` (7 days) set by `POST /api/login {code}` or the `?code=` link. Every
   `/api/*` endpoint except `/api/login` requires it. Brute-forcing is slowed by a 0.4 s delay; messages and
   uploads are limited per IP (40 per 10 min), and only one model call runs at a time.
 - **Chat only**: the page talks to `/api/chat` → `pweb.ask` (Perplexity) or `dweb.ask` (DeepSeek). No tools,
@@ -374,7 +383,7 @@ python webchat.py --port 8742 --lan --tunnel --code <your-code>
   collapsible "Thinking" block).
 - **Attachments** (paperclip / paste a screenshot / drag & drop, up to 8 files, 20 MB each, images + txt, md, csv,
   json, code, pdf, doc(x), xls(x), ppt(x), zip...):
-  - `POST /api/upload` (multipart, `sid`, `provider`, `file`) → stored in `%TEMP%\gagaa_webchat_uploads\`, sent to
+  - `POST /api/upload` (multipart, `sid`, `provider`, `file`) → stored in `%TEMP%\geepsick_webchat_uploads\`, sent to
     the provider and registered to the browser session; `/api/chat` takes `attachments: [ids]`.
   - DeepSeek: `dweb.upload_file` (PoW-protected) + waits for parsing (`SUCCESS`) before the message so
     "invalid ref file id" does not happen.
@@ -437,21 +446,21 @@ Start: `python webchat.py --port 8742 --lan --tunnel --code <code> --watch`
 
 ## 12. Browser extension — live session sync (`extension/` + `pairhub.py`)
 
-The Chrome extension **gagaa session sync** pairs with the running `gagaa.exe` and pushes fresh cookies the
+The Chrome extension **geepsick session sync** pairs with the running `geepsick.exe` and pushes fresh cookies the
 moment you log in — no more copy/pasting into the popup.
 
 ### How the pair works
 
 1. `bridge.py` starts `pairhub.py` on a loopback port in `127.0.0.1:8791–8799` (first free one).
-2. The extension's service worker probes `/ping` across that range until it finds `{"app":"gagaa"}`.
+2. The extension's service worker probes `/ping` across that range until it finds `{"app":"geepsick"}`.
 3. Pairing: `POST /pair` — the hub only answers when the request `Origin` is `chrome-extension://…`, and
-   returns the per-install token (persisted in `%LOCALAPPDATA%\gagaa\pair.json` and in `chrome.storage.local`).
+   returns the per-install token (persisted in `%LOCALAPPDATA%\geepsick\pair.json` and in `chrome.storage.local`).
 4. Capture:
    - **Perplexity** — `chrome.cookies.getAll({domain:"perplexity.ai"})` → `__Secure-next-auth.session-token`
      (single cookie, or `.0`/`.1` chunks concatenated in order).
    - **DeepSeek** — `chrome.scripting.executeScript` in any open `chat.deepseek.com` tab reads
      `localStorage["userToken"]` and takes its `.value`.
-5. Push: `POST /sync` with `X-Gagaa-Token` and `{"perplexity": "...", "deepseek": "...", "trigger": "..."}`.
+5. Push: `POST /sync` with `X-Geepsick-Token` and `{"perplexity": "...", "deepseek": "...", "trigger": "..."}`.
    The bridge live-verifies each token (`check_provider_auth`), writes `.env` only on success, updates the
    cached auth state, and emits `auth_sync` + `auth` events so the desktop session rows/dot update live.
 6. `/status` returns paired flag + last sync results; the popup shows them.
@@ -463,7 +472,7 @@ unchanged session isn't re-verified every minute; a changed cookie or a forced s
 ### Install (unpacked)
 
 1. `chrome://extensions` → enable **Developer mode** → **Load unpacked** → pick `extension/`.
-2. Launch `gagaa.exe`; log in on perplexity.ai / chat.deepseek.com in Chrome.
+2. Launch `geepsick.exe`; log in on perplexity.ai / chat.deepseek.com in Chrome.
 3. Toolbar icon → the pill shows `paired · :8791`; session rows show live/rejected. The desktop auth modal
    gets a **Browser sync** row showing the last sync.
 
@@ -471,16 +480,16 @@ unchanged session isn't re-verified every minute; a changed cookie or a forced s
 
 | route | auth | purpose |
 |---|---|---|
-| `GET /ping` | none | discovery (`{"app":"gagaa","ok":true,"port":N}`) |
+| `GET /ping` | none | discovery (`{"app":"geepsick","ok":true,"port":N}`) |
 | `POST /pair` | `Origin: chrome-extension://…` only | returns `{token, port}` |
-| `POST /sync` | `X-Gagaa-Token` | `{perplexity?, deepseek?, trigger?}` → `{results, at}` |
-| `GET /status` | `X-Gagaa-Token` | `{port, paired, last_sync}` |
+| `POST /sync` | `X-Geepsick-Token` | `{perplexity?, deepseek?, trigger?}` → `{results, at}` |
+| `GET /status` | `X-Geepsick-Token` | `{port, paired, last_sync}` |
 
 Bodies are capped at 64 KiB, token compare is `hmac.compare_digest`, and the hub binds loopback only.
 
 ## 13. Local OpenAI-compatible API (`apiserver.py`, toggle in Settings)
 
-Flip **Settings → Local API → Enable local API endpoint** to serve gagaa's own models on
+Flip **Settings → Local API → Enable local API endpoint** to serve geepsick's own models on
 `http://127.0.0.1:8790/v1` (port editable, default 8790; persisted in prefs with a 48-hex API key).
 Any OpenAI Chat Completions client — opencode, kilocode, Cursor, Continue, Aider, curl — can then use
 `claudefable52`, `deepseek-chat`, etc. as ordinary models, no extra keys, billed to your own sessions.
@@ -489,7 +498,7 @@ Any OpenAI Chat Completions client — opencode, kilocode, Cursor, Continue, Aid
 
 | route | auth | notes |
 |---|---|---|
-| `GET /v1/health` | none | `{"ok":true,"app":"gagaa"}` |
+| `GET /v1/health` | none | `{"ok":true,"app":"geepsick"}` |
 | `GET /v1/models` | Bearer key | current model first, then Perplexity ids, DeepSeek ids, `auto` |
 | `GET /v1/models/<id>` | Bearer key | one model object |
 | `POST /v1/chat/completions` | Bearer key | `stream: true/false`; `messages` any role sequence |

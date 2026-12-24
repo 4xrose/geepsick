@@ -1,4 +1,4 @@
-// gagaa session sync — popup controller.
+// geepsick session sync — popup controller.
 const $ = (id) => document.getElementById(id);
 
 function send(msg) {
@@ -67,15 +67,15 @@ function render(view) {
   if (paired && port) {
     pill.className = "pill ok";
     pill.textContent = "paired · :" + port;
-    pill.title = "Connected to gagaa.exe on 127.0.0.1:" + port;
+    pill.title = "Connected to geepsick.exe on 127.0.0.1:" + port;
   } else if (port) {
     pill.className = "pill warn";
     pill.textContent = "not paired";
-    pill.title = "gagaa is running on port " + port + " — press Sync now to pair";
+    pill.title = "geepsick is running on port " + port + " — press Sync now to pair";
   } else {
     pill.className = "pill err";
-    pill.textContent = "gagaa offline";
-    pill.title = "Open gagaa.exe so the extension can reach it";
+    pill.textContent = "geepsick offline";
+    pill.title = "Open geepsick.exe so the extension can reach it";
   }
 
   renderProvider("pplx", "perplexity", state.sessionState, results);

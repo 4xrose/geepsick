@@ -1,4 +1,4 @@
-"""DeepSeek web client for the gagaa agent (chat.deepseek.com) - no API key.
+"""DeepSeek web client for the geepsick agent (chat.deepseek.com) - no API key.
 
 Auth is the DeepSeek web token that the site keeps in localStorage["userToken"]
 (its ".value" field): put it in DEEPSEEK_TOKEN (environment or agent/.env).
@@ -290,6 +290,62 @@ def wait_file_ready(file_id: str, timeout: int = 45) -> dict[str, Any]:
     return last
 
 
+class _InvalidParent(WebError):
+    """DeepSeek rejected parent_message_id (biz_code 26) - the thread pointer is stale."""
+
+
+def _biz_error(j: dict[str, Any]) -> tuple[int | None, str]:
+    """Pull the useful message out of a DeepSeek error envelope (biz_code / biz_msg / toast)."""
+    data = j.get("data") if isinstance(j.get("data"), dict) else {}
+    biz_code = data.get("biz_code")
+    biz_msg = str(data.get("biz_msg") or "").strip()
+    toast = data.get("biz_toast")
+    toast_msg = str(toast.get("content") or "").strip() if isinstance(toast, dict) else ""
+    msg = biz_msg or str(j.get("msg") or j.get("error") or "").strip() or toast_msg
+    if not msg:
+        code = biz_code if biz_code not in (0, None) else j.get("code")
+        if code not in (0, None):
+            msg = f"code {code}"
+    if biz_msg and toast_msg and toast_msg.lower() not in biz_msg.lower():
+        msg = f"{biz_msg} ({toast_msg})"
+    return (biz_code if biz_code not in (0, None) else None), msg
+
+
+def _get_json(path: str, timeout: int = 25) -> dict[str, Any]:
+    out, err = _run(["--max-time", str(timeout), "-H", "Accept: application/json"] + _headers() + [BASE + path], timeout)
+    text = out.decode("utf-8", "replace")
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise WebError(f"chat.deepseek.com returned non-JSON for {path}: {(text or err.decode('utf-8', 'replace'))[:200]}")
+
+
+def _history_messages(session_id: str, timeout: int = 25) -> list[dict[str, Any]]:
+    """The saved messages of a DeepSeek chat (oldest first), each with message_id / role / status."""
+    resp = _get_json("/api/v0/chat/history_messages?chat_session_id=" + session_id, timeout)
+    data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+    biz = data.get("biz_data") if isinstance(data.get("biz_data"), dict) else {}
+    msgs = biz.get("chat_messages") or biz.get("messages") or []
+    return [m for m in msgs if isinstance(m, dict)] if isinstance(msgs, list) else []
+
+
+def _last_message_id(session_id: str) -> int | None:
+    """The id of the latest assistant reply in a session - the valid parent for the next message."""
+    try:
+        msgs = _history_messages(session_id)
+    except WebError:
+        return None
+    best: int | None = None
+    for m in msgs:
+        role = str(m.get("role") or "").upper()
+        mid = m.get("message_id")
+        if role != "ASSISTANT" or not isinstance(mid, int):
+            continue
+        if best is None or mid > best:
+            best = mid
+    return best
+
+
 def ask(
     prompt: str,
     model: str = "deepseek-chat",
@@ -302,16 +358,46 @@ def ask(
 
     Returns {"text", "meta": {"session_id", "message_id", "request_id"}, ...}.
     ref_file_ids: ids from upload_file() to attach to this message.
+    If DeepSeek rejects the stored parent (biz_code 26, "invalid message id") the real last
+    assistant message id is looked up from the chat history and the send is retried once;
+    if that still fails a fresh DeepSeek session is opened so the task never dies on a stale id.
     """
-    global _ACTIVE_PROC, _CANCEL_REQUESTED
-    _CANCEL_REQUESTED = False
-    info = model_info(model)
     thread = thread or {}
     sid = str(thread.get("session_id") or "")
     parent = thread.get("message_id")
-    if not sid:
-        sid = create_session()
-        parent = None
+    last_err = ""
+    for attempt in range(3):
+        if not sid:
+            sid = create_session()
+            parent = None
+        try:
+            return _ask_once(prompt, model, sid, parent, timeout, on_progress, ref_file_ids)
+        except _InvalidParent as exc:
+            last_err = str(exc)
+            if attempt == 0 and sid:
+                recovered = _last_message_id(sid)
+                if recovered is not None and recovered != parent:
+                    parent = recovered
+                    continue
+                sid = ""   # empty/broken session: open a fresh one
+                parent = None
+                continue
+            raise WebError(last_err)
+    raise WebError(last_err or "DeepSeek request failed")
+
+
+def _ask_once(
+    prompt: str,
+    model: str,
+    sid: str,
+    parent: Any,
+    timeout: int,
+    on_progress: Callable[[str], None] | None,
+    ref_file_ids: list[str] | None,
+) -> dict[str, Any]:
+    global _ACTIVE_PROC, _CANCEL_REQUESTED
+    _CANCEL_REQUESTED = False
+    info = model_info(model)
 
     header = pow_header(COMPLETION_PATH)
 
@@ -455,17 +541,24 @@ def ask(
         try:
             j = json.loads(joined)
             if isinstance(j, dict):
-                msg = j.get("msg") or j.get("error") or ""
-                code = j.get("code")
-                raise WebError("DeepSeek error: " + str(msg or code or joined[:160])[:200])
+                biz_code, msg = _biz_error(j)
+                text_err = "DeepSeek error: " + (msg or joined[:160])[:200]
+                if biz_code == 26 or "invalid message id" in msg.lower():
+                    raise _InvalidParent(text_err)
+                raise WebError(text_err)
         except ValueError:
             pass
         raise WebError("DeepSeek returned no events: " + (joined or err[:200] or "empty response"))
     if error_text:
+        low = error_text.lower()
+        if "invalid message id" in low or '"biz_code":26' in low or "biz_code': 26" in low:
+            raise _InvalidParent("DeepSeek error: " + error_text[:200])
         raise WebError("DeepSeek error: " + error_text[:200])
     result_text = text.strip()
     if not result_text and thinking.strip():
         result_text = thinking.strip()
-    meta = {"session_id": sid, "message_id": response_id if response_id is not None else parent,
-            "request_id": request_id}
+    next_id = response_id if response_id is not None else parent
+    if next_id is None and sid:
+        next_id = _last_message_id(sid)
+    meta = {"session_id": sid, "message_id": next_id, "request_id": request_id}
     return {"text": result_text, "meta": meta, "thinking": thinking.strip(), "status": status or "FINISHED"}

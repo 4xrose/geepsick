@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "gagaa",
+  "productName": "geepsick",
   "version": "0.2.0",
-  "identifier": "ai.gagaa.desktop",
+  "identifier": "ai.geepsick.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "gagaa",
+        "title": "geepsick",
         "width": 1260,
         "height": 860,
         "minWidth": 1040,
@@ -35,8 +35,8 @@
       "icons/128x128.png",
       "icons/icon.ico"
     ],
-    "publisher": "gagaa",
+    "publisher": "geepsick",
     "shortDescription": "coding agent over perplexity.ai and deepseek",
-    "longDescription": "gagaa - a single-exe desktop coding agent that drives your own perplexity.ai or chat.deepseek.com account through its web session, with workspace tools, model chooser and live preview."
+    "longDescription": "geepsick - a single-exe desktop coding agent that drives your own perplexity.ai or chat.deepseek.com account through its web session, with workspace tools, model chooser and live preview."
   }
 }

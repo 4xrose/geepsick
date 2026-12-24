@@ -1,4 +1,4 @@
-/* gagaa desktop UI (v2) — chat + live preview + files + build harness */
+/* geepsick desktop UI (v2) — chat + live preview + files + build harness */
 const TAURI = window.__TAURI__ || {};
 const invoke = TAURI.core ? TAURI.core.invoke : async () => {};
 const listen = TAURI.event ? TAURI.event.listen : async () => {};
@@ -487,7 +487,7 @@ function renderAuth() {
   const sub = $("#auth-sub");
   if (!pplx.ok && !ds.ok) {
     title.textContent = "Connect your account";
-    sub.textContent = "No working session found. Paste a fresh Perplexity cookie — or switch to DeepSeek and paste a token. If the gagaa browser extension is installed, logging in at perplexity.ai / chat.deepseek.com syncs it here automatically.";
+    sub.textContent = "No working session found. Paste a fresh Perplexity cookie — or switch to DeepSeek and paste a token. If the geepsick browser extension is installed, logging in at perplexity.ai / chat.deepseek.com syncs it here automatically.";
   } else if (!state.auth[state.provider] || !state.auth[state.provider].ok) {
     title.textContent = providerLabel(state.provider) + " session expired";
     sub.textContent = `${providerLabel(state.provider)} rejected the stored session. Paste a fresh one below, or keep working on ${providerLabel(state.provider === "deepseek" ? "perplexity" : "deepseek")} meanwhile.`;
@@ -666,7 +666,7 @@ function welcome(resumed) {
     el.innerHTML =
       `<div class="w-orb"></div>` +
       `<h1>What are we building?</h1>` +
-      `<p>gagaa is a real coding agent running on your PC, powered by your own Perplexity or DeepSeek account — no API key. The live preview on the right reloads itself as the agent writes files.</p>` +
+      `<p>geepsick is a real coding agent running on your PC, powered by your own Perplexity or DeepSeek account — no API key. The live preview on the right reloads itself as the agent writes files.</p>` +
       `<div class="cards">` +
       `<div class="wcard"><span class="wc-ico"><svg viewBox="0 0 16 16"><path d="M5 3.2l8 4.8-8 4.8V3.2z"/></svg></span><b>Task</b><span>One prompt. The agent loops with tools until the task is done.</span><em><kbd>Enter</kbd> run</em></div>` +
       `<div class="wcard"><span class="wc-ico"><svg viewBox="0 0 16 16"><path d="M2.6 13.4l.6-3L11 2.6l2.4 2.4-7.8 7.8-3 .6zM9.6 4l2.4 2.4"/></svg></span><b>Build</b><span>Plan → approve → milestones → verify → review by a second model.</span><em>plan first</em></div>` +
@@ -997,7 +997,7 @@ function renderTree() {
 /* preview error bridge from iframe */
 window.addEventListener("message", (ev) => {
   const d = ev.data;
-  if (!d || d.__gagaa !== "error") return;
+  if (!d || d.__geepsick !== "error") return;
   const msg = String(d.message || "").slice(0, 300);
   if (!msg) return;
   if (state.previewErrors.includes(msg)) return;
@@ -1120,7 +1120,7 @@ function handleBuild(kind, p) {
         toast("warn", "Plan rejected — edit your request and start a new build.");
       } else if (p.reason === "cancelled") {
         setStatus("Stopped.", "idle");
-        appendNote("Build stopped by you. State is in .gagaa/ — press Continue build to resume.", "warn");
+        appendNote("Build stopped by you. State is in .geepsick/ — press Continue build to resume.", "warn");
       } else {
         setStatus("Build stopped: " + short(p.reason || "incomplete", 60), "error");
         toast("error", "Build: " + (p.reason || "incomplete"));
@@ -1161,7 +1161,7 @@ function handleEvent(ev) {
       renderFallbackDatalist();
       renderChats();
       welcome(false);
-      if (ev.build) { renderPlanCard(); appendNote("A previous build plan was found in .gagaa/ — press Continue build to resume.", "warn"); }
+      if (ev.build) { renderPlanCard(); appendNote("A previous build plan was found in .geepsick/ — press Continue build to resume.", "warn"); }
       refreshFiles();
       if (ev.auth) state.auth = normAuth(ev.auth);
       else if (ev.error !== undefined) state.auth[state.provider] = { ok: !ev.error, user: ev.user || "", error: ev.error || "", checked: true };
@@ -1568,6 +1568,11 @@ function bindUI() {
   $("#btn-open-preview").addEventListener("click", () => { if (state.previewPath && state.previewPort) invoke("open_url", { url: `http://127.0.0.1:${state.previewPort}/${state.previewPath.split("/").map(encodeURIComponent).join("/")}` }); });
   $("#btn-files-refresh").addEventListener("click", refreshFiles);
 
+  // collapsible sidebars (left: chats/settings, right: preview/files)
+  $("#btn-toggle-left").addEventListener("click", () => togglePanel("left"));
+  $("#btn-toggle-right").addEventListener("click", () => togglePanel("right"));
+  loadPanelState();
+
   // splitter resize
   const split = $("#splitter");
   let dragStart = null;
@@ -1580,7 +1585,7 @@ function bindUI() {
   window.addEventListener("mousemove", (e) => {
     if (!dragStart) return;
     const next = applyRightWidth(dragStart.w - (e.clientX - dragStart.x));
-    try { localStorage.setItem("gagaa.rightw", String(next)); } catch (_) {}
+    try { localStorage.setItem("geepsick.rightw", String(next)); } catch (_) {}
   });
   window.addEventListener("mouseup", () => {
     if (!dragStart) return;
@@ -1597,8 +1602,13 @@ function bindUI() {
     e.preventDefault();
   });
 
-  // modals escape
+  // modals escape + panel shortcuts
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "b" || e.key === "B")) {
+      e.preventDefault();
+      togglePanel(e.shiftKey ? "right" : "left");
+      return;
+    }
     if (e.key === "Escape") {
       if (state.authOpen) closeAuthModal();
       else if (!$("#modal").classList.contains("hidden")) answerConfirm(false);
@@ -1612,7 +1622,7 @@ function bindUI() {
 
   // restore splitter width (keeps the chat column at least 400px wide)
   try {
-    const wv = parseFloat(localStorage.getItem("gagaa.rightw"));
+    const wv = parseFloat(localStorage.getItem("geepsick.rightw"));
     if (wv) applyRightWidth(wv);
   } catch (_) {}
   window.addEventListener("resize", () => {
@@ -1621,8 +1631,12 @@ function bindUI() {
   });
 }
 function rightWidthBounds() {
-  const sidebar = $(".sidebar") ? $(".sidebar").offsetWidth : 292;
-  const max = Math.max(300, Math.min(640, window.innerWidth - sidebar - 52 - 430));
+  const layout = $(".layout");
+  const rootStyle = getComputedStyle(document.documentElement);
+  const sidebar = layout && layout.classList.contains("side-collapsed")
+    ? 0
+    : (parseFloat(rootStyle.getPropertyValue("--side-w")) || 276);
+  const max = Math.max(300, Math.min(640, window.innerWidth - sidebar - 46 - 420));
   return { min: 300, max };
 }
 function applyRightWidth(w) {
@@ -1630,6 +1644,51 @@ function applyRightWidth(w) {
   const next = Math.min(b.max, Math.max(b.min, w));
   document.documentElement.style.setProperty("--right-w", next + "px");
   return next;
+}
+
+/* ------------------------------------------------------------------ collapsible panels */
+function panelOpen(which) {
+  const layout = $(".layout");
+  if (!layout) return true;
+  return !layout.classList.contains(which === "left" ? "side-collapsed" : "right-collapsed");
+}
+function updatePanelButtons() {
+  const left = $("#btn-toggle-left");
+  const right = $("#btn-toggle-right");
+  if (left) left.setAttribute("aria-expanded", String(panelOpen("left")));
+  if (right) right.setAttribute("aria-expanded", String(panelOpen("right")));
+}
+function loadPanelState() {
+  const layout = $(".layout");
+  if (!layout) return;
+  let leftOpen = true;
+  let rightOpen = true;
+  try {
+    leftOpen = localStorage.getItem("geepsick.sidebar") !== "0";
+    rightOpen = localStorage.getItem("geepsick.right") !== "0";
+  } catch (_) {}
+  layout.classList.toggle("side-collapsed", !leftOpen);
+  layout.classList.toggle("right-collapsed", !rightOpen);
+  updatePanelButtons();
+  if (state.pickerOpen) closePicker();
+}
+function togglePanel(which) {
+  const layout = $(".layout");
+  if (!layout) return;
+  const key = which === "left" ? "geepsick.sidebar" : "geepsick.right";
+  const cls = which === "left" ? "side-collapsed" : "right-collapsed";
+  const collapsed = layout.classList.toggle(cls);
+  try { localStorage.setItem(key, collapsed ? "0" : "1"); } catch (_) {}
+  updatePanelButtons();
+  if (which === "left") {
+    if (state.pickerOpen) closePicker();
+    // the preview pane width may change when the sidebar opens/closes
+    requestAnimationFrame(() => { if (state.previewPath) reloadPreview(); });
+  } else if (!collapsed) {
+    const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--right-w"));
+    if (cur) applyRightWidth(cur);
+    requestAnimationFrame(() => { if (state.previewPath) reloadPreview(); else refreshFiles(); });
+  }
 }
 
 async function bindOsDragDrop() {

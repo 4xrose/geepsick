@@ -1,14 +1,14 @@
-"""Loopback pairing hub: lets the gagaa browser extension push fresh sessions into the running app.
+"""Loopback pairing hub: lets the geepsick browser extension push fresh sessions into the running app.
 
 The extension discovers the hub on 127.0.0.1:8791-8799, pairs once (Origin must be
 chrome-extension://), then POSTs {"perplexity": ..., "deepseek": ...} to /sync with the
-X-Gagaa-Token header. Tokens are live-verified by the bridge before anything is written to .env.
+X-Geepsick-Token header. Tokens are live-verified by the bridge before anything is written to .env.
 
 Endpoints (JSON only, bounded bodies):
-  GET  /ping    -> {"app":"gagaa","ok":true}                     (no auth; discovery)
+  GET  /ping    -> {"app":"geepsick","ok":true}                     (no auth; discovery)
   POST /pair    -> {"token":"...","port":N}                      (extension Origin only)
-  POST /sync    -> {"results":{provider:{ok,user,error}}}        (X-Gagaa-Token)
-  GET  /status  -> {"app":"gagaa","port":N,"paired":bool,"last_sync":{...}}  (X-Gagaa-Token)
+  POST /sync    -> {"results":{provider:{ok,user,error}}}        (X-Geepsick-Token)
+  GET  /status  -> {"app":"geepsick","port":N,"paired":bool,"last_sync":{...}}  (X-Geepsick-Token)
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ PORT_FIRST = 8791
 PORT_LAST = 8799
 PAIR_PATH = STATE_HOME / "pair.json"
 MAX_BODY = 64 * 1024
-ALLOWED_HEADERS = "Content-Type, X-Gagaa-Token"
+ALLOWED_HEADERS = "Content-Type, X-Geepsick-Token"
 
 
 def _load_pair_file() -> dict[str, Any]:
@@ -62,7 +62,7 @@ def load_or_create_token() -> tuple[str, bool]:
 
 
 class _PairHandler(http.server.BaseHTTPRequestHandler):
-    server_version = "gagaa-pair/1"
+    server_version = "geepsick-pair/1"
 
     def log_message(self, fmt: str, *args: Any) -> None:  # keep stderr quiet
         return
@@ -107,7 +107,7 @@ class _PairHandler(http.server.BaseHTTPRequestHandler):
         return data if isinstance(data, dict) else None
 
     def _authorized(self) -> bool:
-        got = str(self.headers.get("X-Gagaa-Token") or "")
+        got = str(self.headers.get("X-Geepsick-Token") or "")
         return bool(got) and hmac.compare_digest(got, self.server.token)  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------ routes
@@ -123,7 +123,7 @@ class _PairHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/ping":
-            self._json(200, {"app": "gagaa", "ok": True, "port": self.server.server_address[1]})
+            self._json(200, {"app": "geepsick", "ok": True, "port": self.server.server_address[1]})
             return
         if path == "/status":
             if not self._authorized():
@@ -171,7 +171,7 @@ class _PairHandler(http.server.BaseHTTPRequestHandler):
 
 
 class PairHub(http.server.ThreadingHTTPServer):
-    """One hub per running gagaa bridge; binds the first free loopback port in [PORT_FIRST, PORT_LAST]."""
+    """One hub per running geepsick bridge; binds the first free loopback port in [PORT_FIRST, PORT_LAST]."""
 
     daemon_threads = True
     allow_reuse_address = False  # on Windows SO_REUSEADDR lets two sockets share a port — refuse that
@@ -198,7 +198,7 @@ class PairHub(http.server.ThreadingHTTPServer):
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "app": "gagaa",
+                "app": "geepsick",
                 "ok": True,
                 "port": self.server_address[1],
                 "paired": self.paired,
@@ -216,6 +216,6 @@ def start(apply_cb: Callable[[dict[str, str]], dict[str, Any]]) -> PairHub:
         except OSError as exc:
             last_exc = exc
             continue
-        threading.Thread(target=hub.serve_forever, name="gagaa-pairhub", daemon=True).start()
+        threading.Thread(target=hub.serve_forever, name="geepsick-pairhub", daemon=True).start()
         return hub
     raise OSError(f"no free pairing port in {PORT_FIRST}-{PORT_LAST}: {last_exc}")

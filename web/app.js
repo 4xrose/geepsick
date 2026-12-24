@@ -1,10 +1,10 @@
-/* gagaa chat — small chat-only web client */
+/* geepsick chat — small chat-only web client */
 (() => {
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
   const LS = {
-    get(k, d) { try { const v = localStorage.getItem("gagaa." + k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
-    set(k, v) { try { localStorage.setItem("gagaa." + k, JSON.stringify(v)); } catch (_) {} },
+    get(k, d) { try { const v = localStorage.getItem("geepsick." + k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
+    set(k, v) { try { localStorage.setItem("geepsick." + k, JSON.stringify(v)); } catch (_) {} },
   };
 
   const state = {
@@ -568,8 +568,8 @@
     for (const m of state.history) {
       if (m.role === "user") addUser(m.text, m.atts || []);
       else {
-        const el = addAssistantShell("gagaa");
-        finishAssistant(el, m.text, "", "gagaa", "", m.files || []);
+        const el = addAssistantShell("geepsick");
+        finishAssistant(el, m.text, "", "geepsick", "", m.files || []);
       }
     }
     toBottom(true);

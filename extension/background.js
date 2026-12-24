@@ -1,6 +1,6 @@
-// gagaa session sync — background service worker (MV3).
+// geepsick session sync — background service worker (MV3).
 //
-// Finds the running gagaa desktop app on 127.0.0.1:8791-8799, pairs once
+// Finds the running geepsick desktop app on 127.0.0.1:8791-8799, pairs once
 // (POST /pair with the chrome-extension:// origin), then pushes fresh
 // Perplexity + DeepSeek sessions whenever you log in:
 //   - Perplexity: __Secure-next-auth.session-token cookie (single or .0/.1 chunks)
@@ -9,7 +9,7 @@
 
 const PORT_FIRST = 8791;
 const PORT_LAST = 8799;
-const ALARM = "gagaa-sync";
+const ALARM = "geepsick-sync";
 
 const STORE_DEFAULTS = {
   token: "",
@@ -55,7 +55,7 @@ async function discoverPort() {
       clearTimeout(timer);
       if (res.ok) {
         const j = await res.json();
-        if (j && j.app === "gagaa") return port;
+        if (j && j.app === "geepsick") return port;
       }
     } catch {
       clearTimeout(timer);
@@ -66,7 +66,7 @@ async function discoverPort() {
 
 function authFetch(port, path, token, init) {
   const opts = Object.assign({ cache: "no-store" }, init || {});
-  opts.headers = Object.assign({}, opts.headers || {}, { "X-Gagaa-Token": token || "" });
+  opts.headers = Object.assign({}, opts.headers || {}, { "X-Geepsick-Token": token || "" });
   return fetch(`http://127.0.0.1:${port}${path}`, opts).catch(() => null);
 }
 
@@ -190,11 +190,11 @@ async function syncNow(trigger, force) {
 
     const port = await discoverPort();
     if (!port) {
-      return recordFailure(trigger, "gagaa desktop app is not running — open gagaa.exe, then sync again.");
+      return recordFailure(trigger, "geepsick desktop app is not running — open geepsick.exe, then sync again.");
     }
 
     let paired = await ensurePair(port, st.token || "");
-    if (!paired) return recordFailure(trigger, "gagaa is running but pairing was refused.");
+    if (!paired) return recordFailure(trigger, "geepsick is running but pairing was refused.");
     if (paired.token !== st.token) await patchState({ token: paired.token });
 
     let res = await authFetch(port, "/sync", paired.token, {
@@ -203,9 +203,9 @@ async function syncNow(trigger, force) {
       body: JSON.stringify(Object.assign({ trigger }, payload)),
     });
     if (res && res.status === 401) {
-      // token rotated (new gagaa home) — pair once more and retry
+      // token rotated (new geepsick home) — pair once more and retry
       paired = await ensurePair(port, "");
-      if (!paired) return recordFailure(trigger, "gagaa rejected the pairing token.");
+      if (!paired) return recordFailure(trigger, "geepsick rejected the pairing token.");
       await patchState({ token: paired.token });
       res = await authFetch(port, "/sync", paired.token, {
         method: "POST",
@@ -213,10 +213,10 @@ async function syncNow(trigger, force) {
         body: JSON.stringify(Object.assign({ trigger }, payload)),
       });
     }
-    if (!res) return recordFailure(trigger, "connection to gagaa dropped during sync.");
+    if (!res) return recordFailure(trigger, "connection to geepsick dropped during sync.");
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || !body.results) {
-      return recordFailure(trigger, "gagaa rejected the sync: " + ((body && body.error) || "HTTP " + res.status));
+      return recordFailure(trigger, "geepsick rejected the sync: " + ((body && body.error) || "HTTP " + res.status));
     }
 
     const anyOk = Object.values(body.results).some((r) => r && r.ok);

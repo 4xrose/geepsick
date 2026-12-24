@@ -1,4 +1,4 @@
-"""Workspace tools for the gagaa code agent. Standard library only."""
+"""Workspace tools for the geepsick code agent. Standard library only."""
 from __future__ import annotations
 
 import fnmatch
@@ -153,7 +153,7 @@ def tool_schemas(web_search: bool = True, plan_tool: bool = False) -> list[dict[
         schemas.append(
             fn(
                 "write_plan",
-                "Save the build plan (spec + milestones) into .gagaa/. Call this FIRST in Build mode, "
+                "Save the build plan (spec + milestones) into .geepsick/. Call this FIRST in Build mode, "
                 "before writing any code. Each milestone is a small, verifiable chunk of work.",
                 {
                     "title": {"type": "string", "description": "Short project title."},
@@ -527,7 +527,7 @@ class Workspace:
         )
 
     def write_plan(self, title: str, spec: str, milestones: list[Any]) -> str:
-        """Persist the build plan: .gagaa/spec.md, plan.md (human) and state.json (machine)."""
+        """Persist the build plan: .geepsick/spec.md, plan.md (human) and state.json (machine)."""
         import time as _time
 
         if not isinstance(milestones, list) or not milestones:
@@ -547,19 +547,19 @@ class Workspace:
             })
         if len(clean) > 12:
             clean = clean[:12]
-        gagaa = self.root / ".gagaa"
-        gagaa.mkdir(exist_ok=True)
+        geepsick = self.root / ".geepsick"
+        geepsick.mkdir(exist_ok=True)
         state = {"title": " ".join(str(title or "Project").split())[:160], "spec": str(spec or ""),
                  "milestones": clean, "created": int(_time.time()), "review_done": False}
-        (gagaa / "spec.md").write_text(f"# {state['title']}\n\n{state['spec']}\n", encoding="utf-8")
+        (geepsick / "spec.md").write_text(f"# {state['title']}\n\n{state['spec']}\n", encoding="utf-8")
         plan_lines = [f"# Plan — {state['title']}", ""]
         for m in clean:
             plan_lines.append(f"- [ ] **{m['id']}** {m['title']} — acceptance: {m['acceptance']}")
             if m["details"]:
                 plan_lines.append(f"  {m['details']}")
-        (gagaa / "plan.md").write_text("\n".join(plan_lines) + "\n", encoding="utf-8")
-        (gagaa / "state.json").write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
-        return f"plan saved to .gagaa/: {len(clean)} milestones — " + "; ".join(f"{m['id']} {m['title']}" for m in clean)
+        (geepsick / "plan.md").write_text("\n".join(plan_lines) + "\n", encoding="utf-8")
+        (geepsick / "state.json").write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
+        return f"plan saved to .geepsick/: {len(clean)} milestones — " + "; ".join(f"{m['id']} {m['title']}" for m in clean)
 
     def web_search(self, query: str, max_results: int = 5) -> str:
         if not self.api_key:

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Build the single-file gagaa desktop exe.
+"""Build the single-file geepsick desktop exe.
 
-    python build_exe.py            # freeze bridge -> cargo/tauri build -> copy gagaa.exe
-    python build_exe.py --bridge   # only re-freeze the python bridge (resources/gagaa_bridge.exe)
+    python build_exe.py            # freeze bridge -> cargo/tauri build -> copy geepsick.exe
+    python build_exe.py --bridge   # only re-freeze the python bridge (resources/geepsick_bridge.exe)
 
 Pipeline:
   1. PyInstaller --onefile on ../bridge.py (with the DeepSeek PoW js + default config as data)
-     -> src-tauri/resources/gagaa_bridge.exe   (the Tauri binary embeds these bytes)
-  2. tauri build --no-bundle                  -> src-tauri/target/release/gagaa.exe
-  3. copy                                     -> desktop/gagaa.exe  (one file, nothing else needed)
+     -> src-tauri/resources/geepsick_bridge.exe   (the Tauri binary embeds these bytes)
+  2. tauri build --no-bundle                  -> src-tauri/target/release/geepsick.exe
+  3. copy                                     -> desktop/geepsick.exe  (one file, nothing else needed)
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ DESKTOP = Path(__file__).resolve().parent
 AGENT = DESKTOP.parent
 TAURI = DESKTOP / "src-tauri"
 RESOURCES = TAURI / "resources"
-BRIDGE_EXE = RESOURCES / "gagaa_bridge.exe"
+BRIDGE_EXE = RESOURCES / "geepsick_bridge.exe"
 WORK = DESKTOP / "build_tmp" / "pyi"
 
 DATA_FILES = [
@@ -31,8 +31,6 @@ DATA_FILES = [
     "ds_worker.js",
     "ds_worker_data.js",
     "config.json",
-    "INSTRUCTIONS.md",
-    "MEMORY.md",
 ]
 
 SEP = ";" if os.name == "nt" else ":"
@@ -53,7 +51,7 @@ def build_bridge() -> None:
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean", "--onefile", "--console",
-        "--name", "gagaa_bridge",
+        "--name", "geepsick_bridge",
         "--distpath", str(RESOURCES),
         "--workpath", str(WORK),
         "--specpath", str(WORK),
@@ -78,14 +76,14 @@ def build_tauri() -> None:
     if shutil.which(npm) is None:
         npm = "npm"
     run([npm, "run", "build"], DESKTOP)
-    out = TAURI / "target" / "release" / "gagaa.exe"
+    out = TAURI / "target" / "release" / "geepsick.exe"
     if not out.is_file():
         sys.exit(f"tauri build did not produce {out}")
-    final = DESKTOP / "gagaa.exe"
+    final = DESKTOP / "geepsick.exe"
     try:
         shutil.copy2(out, final)
     except PermissionError:
-        sys.exit(f"cannot overwrite {final} — close the running gagaa.exe and retry")
+        sys.exit(f"cannot overwrite {final} — close the running geepsick.exe and retry")
     print(f"exe:    {final}  ({final.stat().st_size / 1024 / 1024:.1f} MB)")
 
 

@@ -1,11 +1,11 @@
-# gagaa — project instructions
+# geepsick — project instructions
 
-Extracted on 2026-12-22 from the Perplexity project **gagaa** (uuid `3f385c24-d395-40c6-9bad-bfabb507aca4`,
-slug `gagaa-PzhcJNOVQMabrb.rtQespA`). Raw responses are in `project/`.
+Extracted on 2026-12-22 from the Perplexity project **geepsick** (uuid `3f385c24-d395-40c6-9bad-bfabb507aca4`,
+slug `geepsick-PzhcJNOVQMabrb.rtQespA`). Raw responses are in `project/`.
 
 ## What the project itself contains
 
-- **Name:** gagaa (folder emoji 📁)
+- **Name:** geepsick (folder emoji 📁)
 - **Project instructions field:** empty — nothing had been saved in the project's Instructions panel
 - **Description:** empty
 - **Sources / project files:** none (`project_files/tree` returns 0 files, 0 entries)
@@ -24,7 +24,7 @@ slug `gagaa-PzhcJNOVQMabrb.rtQespA`). Raw responses are in `project/`.
 
 ## Standing brief — AXROSEN
 
-This is the prompt every session under "gagaa" starts from. Treat it as the standing creative direction
+This is the prompt every session under "geepsick" starts from. Treat it as the standing creative direction
 whenever the user asks for AXROSEN work, and as the house style for this project generally.
 
 > Create an insanely sophisticated, ultra-realistic, heavy 3D portfolio website for **AXROSEN** — treat it

@@ -1,20 +1,13 @@
-# secrets & per-user runtime state — never committed
 .env
-pair.json
-gui_prefs.json
+sessions/
+chats/
+project/
+__pycache__/
+workspace/
+*.pyc
+.models_cache.json
 webchat_sessions.json
 webchat_sessions.tmp
-.models_cache.json
-chats/
-sessions/
-project/
-
-# python noise
-__pycache__/
-*.pyc
-
-# build intermediates (the shipped exe and the embedded bridge ARE tracked)
-desktop/node_modules/
 desktop/build_tmp/
-desktop/src-tauri/target/
-desktop/src-tauri/gen/
+desktop/src-tauri/resources/geepsick_bridge.exe
+desktop/geepsick.exe

@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 // The Python bridge, frozen by PyInstaller into a standalone exe and embedded here
-// so the shipped desktop app is one file: gagaa.exe.
-const BRIDGE_EXE: &[u8] = include_bytes!("../resources/gagaa_bridge.exe");
+// so the shipped desktop app is one file: geepsick.exe.
+const BRIDGE_EXE: &[u8] = include_bytes!("../resources/geepsick_bridge.exe");
 
 struct Backend {
     stdin: Mutex<Option<ChildStdin>>,
@@ -25,28 +25,57 @@ fn fnv1a64(data: &[u8]) -> u64 {
     h
 }
 
-/// Writable home for the bridge: chats, sessions, prefs, .env.
-fn data_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("GAGAA_HOME") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
+fn env_path(names: &[&str]) -> Option<PathBuf> {
+    for name in names {
+        if let Ok(p) = std::env::var(name) {
+            if !p.trim().is_empty() {
+                return Some(PathBuf::from(p));
+            }
         }
     }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        if !local.trim().is_empty() {
-            return PathBuf::from(local).join("gagaa");
-        }
-    }
-    std::env::temp_dir().join("gagaa")
+    None
 }
 
-/// Extract the embedded bridge to <home>/bin/gagaa_bridge_<hash>.exe, reusing an
+fn copy_tree(from: &Path, to: &Path) {
+    if let Ok(rd) = fs::read_dir(from) {
+        let _ = fs::create_dir_all(to);
+        for entry in rd.flatten() {
+            let src = entry.path();
+            let dst = to.join(entry.file_name());
+            if src.is_dir() {
+                copy_tree(&src, &dst);
+            } else {
+                let _ = fs::copy(&src, &dst);
+            }
+        }
+    }
+}
+
+/// Writable home for the bridge: chats, sessions, prefs, .env.
+/// One-time migration: the old %LOCALAPPDATA%\gagaa state is copied over so sessions,
+/// prefs and chats survive the rename to geepsick.
+fn data_dir() -> PathBuf {
+    if let Some(p) = env_path(&["GEEPSICK_HOME", "GAGAA_HOME"]) {
+        return p;
+    }
+    if let Some(local) = env_path(&["LOCALAPPDATA"]) {
+        let home = local.join("geepsick");
+        let legacy = local.join("gagaa");
+        if !home.exists() && legacy.is_dir() {
+            copy_tree(&legacy, &home);
+        }
+        return home;
+    }
+    std::env::temp_dir().join("geepsick")
+}
+
+/// Extract the embedded bridge to <home>/bin/geepsick_bridge_<hash>.exe, reusing an
 /// existing copy when the bytes match. The hash in the name keeps a running old
 /// instance's file untouched when a new build starts.
 fn extract_bridge(home: &Path) -> Result<PathBuf, String> {
     let bin = home.join("bin");
     fs::create_dir_all(&bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
-    let name = format!("gagaa_bridge_{:016x}.exe", fnv1a64(BRIDGE_EXE));
+    let name = format!("geepsick_bridge_{:016x}.exe", fnv1a64(BRIDGE_EXE));
     let exe = bin.join(&name);
     let up_to_date = fs::metadata(&exe).map(|m| m.len() == BRIDGE_EXE.len() as u64).unwrap_or(false);
     if !up_to_date {
@@ -61,20 +90,18 @@ fn extract_bridge(home: &Path) -> Result<PathBuf, String> {
     if let Ok(rd) = fs::read_dir(&bin) {
         for entry in rd.flatten() {
             let n = entry.file_name().to_string_lossy().to_string();
-            if n.starts_with("gagaa_bridge_") && n.ends_with(".exe") && n != name {
+            if n.starts_with("geepsick_bridge_") && n.ends_with(".exe") && n != name {
                 let _ = fs::remove_file(entry.path());
-            }
-        }
+            }        }
     }
     Ok(exe)
 }
 
-/// Dev escape hatch: GAGAA_AGENT_DIR pointing at a folder with bridge.py runs it
+/// Dev escape hatch: GEEPSICK_AGENT_DIR pointing at a folder with bridge.py runs it
 /// with system Python instead of the embedded exe.
 fn dev_agent_dir() -> Option<PathBuf> {
-    std::env::var("GAGAA_AGENT_DIR").ok().and_then(|p| {
-        let pb = PathBuf::from(p);
-        if pb.join("bridge.py").is_file() { Some(pb) } else { None }
+    env_path(&["GEEPSICK_AGENT_DIR", "GAGAA_AGENT_DIR"]).and_then(|p| {
+        if p.join("bridge.py").is_file() { Some(p) } else { None }
     })
 }
 
@@ -118,12 +145,14 @@ fn spawn_backend(app: AppHandle) -> Result<ChildStdin, String> {
     fs::create_dir_all(&home).map_err(|e| format!("cannot create home {}: {e}", home.display()))?;
 
     if let Some(dir) = dev_agent_dir() {
-        let python = std::env::var("GAGAA_PYTHON").unwrap_or_else(|_| "python".to_string());
+        let python = env_path(&["GEEPSICK_PYTHON", "GAGAA_PYTHON"])
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "python".to_string());
         let mut cmd = Command::new(&python);
         cmd.arg("-u")
             .arg(dir.join("bridge.py"))
             .current_dir(&dir)
-            .env("GAGAA_HOME", &home)
+            .env("GEEPSICK_HOME", &home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -141,7 +170,7 @@ fn spawn_backend(app: AppHandle) -> Result<ChildStdin, String> {
     let exe = extract_bridge(&home)?;
     let mut cmd = Command::new(&exe);
     cmd.current_dir(&home)
-        .env("GAGAA_HOME", &home)
+        .env("GEEPSICK_HOME", &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -230,5 +259,5 @@ fn main() {
             agent_dir_path
         ])
         .run(tauri::generate_context!())
-        .expect("error while running gagaa");
+        .expect("error while running geepsick");
 }

@@ -1,4 +1,4 @@
-"""Perplexity web client for the gagaa agent (no API key needed).
+"""Perplexity web client for the geepsick agent (no API key needed).
 
 Talks to https://www.perplexity.ai using the user's own signed-in session
 cookie (the __Secure-next-auth.session-token value). Each new chat creates a

@@ -1,8 +1,8 @@
 {
-  "name": "gagaa-desktop",
+  "name": "geepsick-desktop",
   "private": true,
   "version": "0.1.0",
-  "description": "gagaa - coding agent over perplexity.ai (Tauri glass UI)",
+  "description": "geepsick - coding agent over perplexity.ai (Tauri glass UI)",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build --no-bundle"

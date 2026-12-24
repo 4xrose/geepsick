@@ -1,11 +1,11 @@
-"""OpenAI-compatible local API for gagaa (toggleable from the desktop Settings modal).
+"""OpenAI-compatible local API for geepsick (toggleable from the desktop Settings modal).
 
 Any agentic client that speaks the OpenAI Chat Completions protocol (opencode, kilocode,
-Cursor, Continue, Aider, plain curl) can point at this endpoint and use gagaa's Perplexity /
+Cursor, Continue, Aider, plain curl) can point at this endpoint and use geepsick's Perplexity /
 DeepSeek sessions as an ordinary model provider.
 
 Endpoints (all behind `Authorization: Bearer <api_key>` except /v1/health):
-  GET  /v1/health              -> {"ok": true, "app": "gagaa", "model": "..."}
+  GET  /v1/health              -> {"ok": true, "app": "geepsick", "model": "..."}
   GET  /v1/models              -> OpenAI model list (current model first)
   GET  /v1/models/<id>         -> one model object
   POST /v1/chat/completions    -> OpenAI chat completion (stream true/false)
@@ -169,7 +169,7 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         if path in ("/v1/health", "/health"):
-            self._json(200, {"ok": True, "app": "gagaa", "uptime": round(time.time() - self.server.started_at, 1)})
+            self._json(200, {"ok": True, "app": "geepsick", "uptime": round(time.time() - self.server.started_at, 1)})
             return
         if not self._authorized():
             st, obj = _err("missing or invalid API key (Authorization: Bearer <key>)", 401, "authentication_error")
@@ -251,7 +251,7 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
                 "finish_reason": "stop",
             }],
             "usage": usage,
-            "x_gagaa": {"provider": provider, "model": model, "seconds": round(time.time() - t0, 2),
+            "x_geepsick": {"provider": provider, "model": model, "seconds": round(time.time() - t0, 2),
                         "thread": str(((res.get("meta") or {}).get("backend_uuid") or (res.get("meta") or {}).get("context_uuid") or ""))},
         })
 
@@ -343,7 +343,7 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(("data: " + json.dumps({
                     "id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
                     "provider": provider, "choices": [], "usage": usage,
-                    "x_gagaa": {"provider": provider, "model": model, "seconds": round(time.time() - t0, 2)},
+                    "x_geepsick": {"provider": provider, "model": model, "seconds": round(time.time() - t0, 2)},
                 }) + "\n\n").encode("utf-8"))
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
@@ -373,7 +373,7 @@ def start(port: int, key: str, route_cb: Callable[[str], tuple[str, str]],
           models_cb: Callable[[], list[dict[str, Any]]] | None = None) -> ApiServer:
     """Bind 127.0.0.1:<port>; raises OSError if the port is taken."""
     srv = ApiServer(("127.0.0.1", int(port)), key, route_cb, ask_cb, models_cb)
-    threading.Thread(target=srv.serve_forever, daemon=True, name="gagaa-api").start()
+    threading.Thread(target=srv.serve_forever, daemon=True, name="geepsick-api").start()
     return srv
 
 

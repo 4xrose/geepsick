@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>gagaa</title>
+  <title>geepsick</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,11 +11,18 @@
     <!-- custom titlebar -->
     <header class="titlebar" data-tauri-drag-region>
       <div class="tb-left" data-tauri-drag-region>
+        <button class="tb-btn" id="btn-toggle-left" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar" aria-expanded="true">
+          <svg viewBox="0 0 16 16"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4" /><path d="M6 2.6v10.8" /></svg>
+        </button>
         <div class="orb small" data-tauri-drag-region></div>
-        <span class="tb-name" data-tauri-drag-region>gagaa</span>
+        <span class="tb-name" data-tauri-drag-region>geepsick</span>
         <span class="tb-chip" data-tauri-drag-region>perplexity.ai</span>
       </div>
       <div class="tb-right">
+        <button class="tb-btn" id="btn-toggle-right" title="Toggle preview panel (Ctrl+Shift+B)" aria-label="Toggle preview panel" aria-expanded="true">
+          <svg viewBox="0 0 16 16"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.4" /><path d="M10 2.6v10.8" /></svg>
+        </button>
+        <span class="tb-sep"></span>
         <button class="win-btn" id="btn-min" title="Minimize" aria-label="Minimize">
           <svg viewBox="0 0 12 12"><path d="M2 6h8" /></svg>
         </button>
@@ -30,11 +37,12 @@
 
     <div class="layout">
       <!-- sidebar -->
-      <aside class="sidebar glass">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-inner">
         <div class="brand">
           <div class="orb"></div>
           <div class="brand-text">
-            <div class="brand-name">gagaa</div>
+            <div class="brand-name">geepsick</div>
             <div class="brand-sub">coding agent · no API key</div>
           </div>
           <button id="btn-auth" class="icon-btn" title="Sessions & cookies" aria-label="Sessions and cookies">
@@ -118,6 +126,7 @@
           <span id="open-chat-text">No chat yet</span>
           <svg viewBox="0 0 16 16"><path d="M4.5 11.5l7-7M6 4.5h5.5V10" /></svg>
         </button>
+        </div>
       </aside>
 
       <!-- main column -->
@@ -177,6 +186,7 @@
 
       <!-- right panel: preview / files -->
       <aside class="right glass" id="right-panel">
+        <div class="right-inner">
         <div class="right-head">
           <div class="seg small" id="right-tabs">
             <button class="seg-btn active" data-tab="preview">
@@ -224,6 +234,7 @@
             <div id="file-tree" class="file-tree"></div>
           </div>
         </div>
+        </div>
       </aside>
     </div>
   </div>
@@ -255,7 +266,7 @@
         </span>
         <span id="auth-title">Connect your account</span>
       </div>
-      <div id="auth-sub" class="modal-sub">gagaa uses your own Perplexity and DeepSeek accounts — no API key. Paste a fresh session and it gets verified live before anything is saved. With the gagaa browser extension installed, logging in on perplexity.ai or chat.deepseek.com pushes the fresh session here automatically.</div>
+      <div id="auth-sub" class="modal-sub">geepsick uses your own Perplexity and DeepSeek accounts — no API key. Paste a fresh session and it gets verified live before anything is saved. With the geepsick browser extension installed, logging in on perplexity.ai or chat.deepseek.com pushes the fresh session here automatically.</div>
 
       <div class="auth-status">
         <div class="auth-row" id="auth-row-pplx">
