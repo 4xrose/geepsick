@@ -346,6 +346,51 @@ def _last_message_id(session_id: str) -> int | None:
     return best
 
 
+def _fragment_text(msg: dict[str, Any]) -> tuple[str, str]:
+    """Split a history message's fragments into (response text, thinking text)."""
+    frags = msg.get("fragments")
+    if not isinstance(frags, list):
+        return "", ""
+    resp: list[str] = []
+    think: list[str] = []
+    for f in frags:
+        if not isinstance(f, dict):
+            continue
+        content = str(f.get("content") or "")
+        if str(f.get("type") or "").upper() == "THINK":
+            think.append(content)
+        else:
+            resp.append(content)
+    return "".join(resp).strip(), "".join(think).strip()
+
+
+def _history_reply(session_id: str, response_id: Any = None, tries: int = 3) -> tuple[str, str]:
+    """Read the saved assistant reply back from history when the SSE stream delivered no text."""
+    for i in range(max(1, tries)):
+        try:
+            msgs = _history_messages(session_id)
+        except WebError:
+            msgs = []
+        pick: dict[str, Any] | None = None
+        if response_id is not None:
+            for m in msgs:
+                if str(m.get("message_id")) == str(response_id):
+                    pick = m
+                    break
+        if pick is None:
+            for m in reversed(msgs):
+                if str(m.get("role") or "").upper() == "ASSISTANT":
+                    pick = m
+                    break
+        if pick is not None:
+            r_text, r_think = _fragment_text(pick)
+            if r_text or r_think:
+                return r_text, r_think
+        if i + 1 < tries:
+            time.sleep(0.5)
+    return "", ""
+
+
 def ask(
     prompt: str,
     model: str = "deepseek-chat",
@@ -358,29 +403,50 @@ def ask(
 
     Returns {"text", "meta": {"session_id", "message_id", "request_id"}, ...}.
     ref_file_ids: ids from upload_file() to attach to this message.
+    The caller's thread dict is kept up to date in place, so a cancelled or failed call
+    still leaves the DeepSeek session id behind and the next message stays in the same chat.
     If DeepSeek rejects the stored parent (biz_code 26, "invalid message id") the real last
-    assistant message id is looked up from the chat history and the send is retried once;
-    if that still fails a fresh DeepSeek session is opened so the task never dies on a stale id.
+    assistant message id is looked up from the chat history and the send is retried once,
+    then the same session is retried with no parent; only a session that stays rejected
+    opens a fresh DeepSeek chat.
     """
-    thread = thread or {}
+    if thread is None:
+        thread = {}
     sid = str(thread.get("session_id") or "")
     parent = thread.get("message_id")
     last_err = ""
-    for attempt in range(3):
+    tried_null = False
+    for attempt in range(4):
         if not sid:
             sid = create_session()
             parent = None
+            thread["session_id"] = sid   # persist immediately: a cancel mid-answer must not lose the chat
         try:
-            return _ask_once(prompt, model, sid, parent, timeout, on_progress, ref_file_ids)
+            res = _ask_once(prompt, model, sid, parent, timeout, on_progress, ref_file_ids)
+            meta = res.get("meta") or {}
+            merged_sid = meta.get("session_id") or sid
+            if merged_sid:
+                thread["session_id"] = merged_sid
+            if meta.get("message_id") not in (None, ""):
+                thread["message_id"] = meta["message_id"]
+            if meta.get("request_id") not in (None, ""):
+                thread["request_id"] = meta["request_id"]
+            return res
         except _InvalidParent as exc:
             last_err = str(exc)
-            if attempt == 0 and sid:
-                recovered = _last_message_id(sid)
-                if recovered is not None and recovered != parent:
+            if not tried_null:
+                tried_null = True
+                recovered = _last_message_id(sid) if sid else None
+                if recovered is not None and str(recovered) != str(parent):
                     parent = recovered
-                    continue
-                sid = ""   # empty/broken session: open a fresh one
+                else:
+                    parent = None
+                continue
+            # the session itself is unusable (deleted / broken): last resort, one fresh session
+            if attempt < 3:
+                sid = ""
                 parent = None
+                thread.pop("session_id", None)
                 continue
             raise WebError(last_err)
     raise WebError(last_err or "DeepSeek request failed")
@@ -555,8 +621,18 @@ def _ask_once(
             raise _InvalidParent("DeepSeek error: " + error_text[:200])
         raise WebError("DeepSeek error: " + error_text[:200])
     result_text = text.strip()
+    if not result_text and sid:
+        # SSE sometimes ends with only status/fragment metadata: read the saved reply back.
+        h_text, h_think = _history_reply(sid, response_id)
+        if h_text:
+            result_text = h_text
+            text = h_text
+        if not thinking.strip() and h_think:
+            thinking = h_think
     if not result_text and thinking.strip():
         result_text = thinking.strip()
+    if not result_text:
+        raise WebError("DeepSeek returned an empty reply")
     next_id = response_id if response_id is not None else parent
     if next_id is None and sid:
         next_id = _last_message_id(sid)

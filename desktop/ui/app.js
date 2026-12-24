@@ -636,8 +636,7 @@ function finishTool(name, result, isError) {
   call.appendChild(res);
   if (pin) scrollBottom(true); else updateToBottom();
 }
-function appendNote(text, cls) {
-  const pin = nearBottom();
+function buildNote(text, cls) {
   const el = document.createElement("div");
   el.className = "note " + (cls || "");
   const icon = cls === "error"
@@ -646,7 +645,11 @@ function appendNote(text, cls) {
       ? `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M5.2 8.3l1.9 1.9 3.7-4.2"/></svg>`
       : `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 4.8v.2"/></svg>`);
   el.innerHTML = `<span class="note-ico">${icon}</span><span>${esc(text)}</span>`;
-  transcript().appendChild(el);
+  return el;
+}
+function appendNote(text, cls) {
+  const pin = nearBottom();
+  transcript().appendChild(buildNote(text, cls));
   if (pin) scrollBottom(true); else updateToBottom();
 }
 
@@ -676,6 +679,53 @@ function welcome(resumed) {
   }
   t.appendChild(el);
   if (state.build) renderPlanCard();
+}
+
+/* Re-render a saved chat's history (user / tool / assistant / note entries) from the bridge. */
+function renderTranscript(msgs) {
+  const t = transcript();
+  t.innerHTML = "";
+  state.planEl = null;
+  state.streamEl = null;
+  let shown = 0;
+  for (const m of msgs) {
+    if (!m || typeof m !== "object") continue;
+    const role = String(m.role || "");
+    if (role === "user") {
+      const el = document.createElement("div");
+      el.className = "msg user";
+      el.innerHTML = `<div><div class="bubble">${esc(String(m.text || ""))}</div></div>`;
+      t.appendChild(el);
+      shown++;
+    } else if (role === "tool") {
+      const el = document.createElement("div");
+      el.className = "tool-call";
+      el.innerHTML =
+        `<div class="tool-line"><span class="t-ico"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v3h-3"/></svg></span><span class="t-name">${esc(String(m.name || ""))}</span><span class="t-args">${esc(String(m.preview || ""))}</span></div>`;
+      const res = document.createElement("div");
+      const raw = String(m.result || "");
+      res.className = "tool-res " + (m.error ? "error" : "done");
+      res.textContent = m.error ? raw.replace(/^ERROR:\s*/, "") : short(raw || "ok", 240);
+      el.appendChild(res);
+      t.appendChild(el);
+      shown++;
+    } else if (role === "assistant") {
+      const el = document.createElement("div");
+      el.className = "msg assistant";
+      el.innerHTML = `<div class="avatar"></div><div class="content md">${renderMarkdown(String(m.text || ""))}</div>`;
+      t.appendChild(el);
+      bindCopy(el);
+      shown++;
+    } else if (role === "note") {
+      const text = String(m.text || "");
+      if (!text) continue;
+      t.appendChild(buildNote(text, m.kind || (text.startsWith("error:") ? "error" : "")));
+      shown++;
+    }
+  }
+  if (!shown) { welcome(true); return; }
+  t.scrollTop = t.scrollHeight;
+  updateToBottom();
 }
 
 /* ------------------------------------------------------------------ plan card */
@@ -1274,7 +1324,8 @@ function handleEvent(ev) {
       $("#dir-path").textContent = state.dir; $("#dir-path").title = state.dir;
       updateProviderUI();
       updateModelUI();
-      welcome(true);
+      if (Array.isArray(ev.messages) && ev.messages.length) renderTranscript(ev.messages);
+      else welcome(true);
       applyInfo(ev.info || {});
       if (state.build) renderPlanCard();
       refreshFiles();

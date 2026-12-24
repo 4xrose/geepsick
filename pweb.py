@@ -419,6 +419,67 @@ def _blocks_text(blocks: list[Any]) -> str:
     return best
 
 
+def _entry_answer(entry: dict[str, Any]) -> str:
+    """Extract the final answer text from one thread entry's steps JSON."""
+    txt = entry.get("text")
+    if not isinstance(txt, str) or not txt.strip():
+        return ""
+    try:
+        steps = json.loads(txt)
+    except (ValueError, TypeError):
+        return ""
+    if isinstance(steps, dict):
+        steps = [steps]
+    if not isinstance(steps, list):
+        return ""
+    best = ""
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        content = step.get("content")
+        if not isinstance(content, dict):
+            continue
+        ans = content.get("answer")
+        cand = ""
+        if isinstance(ans, str) and ans.strip():
+            cand = ans
+            try:
+                obj = json.loads(ans)
+                if isinstance(obj, dict):
+                    a = obj.get("answer")
+                    if isinstance(a, str) and a.strip():
+                        cand = a
+                    else:
+                        chunks = obj.get("chunks")
+                        if isinstance(chunks, list) and chunks:
+                            cand = "".join(str(c) for c in chunks)
+            except ValueError:
+                pass
+        if cand.strip():
+            best = cand
+    return best.strip()
+
+
+def _thread_answer(context_uuid: str, timeout: int = 25) -> str:
+    """Read the last answer of a thread from /rest/thread/<context_uuid> (fallback when SSE had no text)."""
+    if not context_uuid:
+        return ""
+    try:
+        th = _json_request("GET", "/rest/thread/" + context_uuid, timeout=timeout)
+    except WebError:
+        return ""
+    entries = th.get("entries") if isinstance(th, dict) else None
+    if not isinstance(entries, list):
+        return ""
+    for e in reversed(entries):
+        if not isinstance(e, dict):
+            continue
+        ans = _entry_answer(e)
+        if ans:
+            return ans
+    return ""
+
+
 def wait_attachment_ready(file_uuid: str, timeout: int = 45) -> bool:
     """Perplexity parses uploads asynchronously. In practice a short grace period is enough for text/image
     attachments; the ask endpoint itself waits for parsing before answering. Returns True always."""
@@ -570,6 +631,19 @@ def ask(
                 "thread_url_slug": "", "display_model": model, "mode": "COPILOT"}
     if meta.get("backend_uuid"):
         meta["last_backend_uuid"] = meta["backend_uuid"]
+    if not text.strip():
+        # SSE can end without a markdown block (status-only or early final event): pull the answer from the thread.
+        ctx = str(meta.get("context_uuid") or params.get("context_uuid") or "")
+        if ctx:
+            for wait in (0.0, 0.6, 1.2):
+                if wait:
+                    _time.sleep(wait)
+                recovered = _thread_answer(ctx)
+                if recovered:
+                    text = recovered
+                    break
+    if not text.strip():
+        raise WebError("perplexity.ai returned an empty reply")
     result: dict[str, Any] = {"text": text.strip(), "meta": meta, "error": failure, "status": status_final or "COMPLETED"}
     # files the model generated with the code interpreter (PDF, docx, csv ...) are only in the thread,
     # not in the SSE stream -> fetch the finished thread entry once and list them

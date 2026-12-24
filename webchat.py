@@ -259,11 +259,11 @@ def run_model(provider: str, model: str, prompt: str, thread: dict[str, Any],
     atts = attachments or []
     if provider == "deepseek":
         ids = [a["ref"] for a in atts if a.get("ref")]
-        return dweb.ask(prompt, model=model, thread=thread or None, timeout=240, on_progress=on_progress,
+        return dweb.ask(prompt, model=model, thread=thread, timeout=240, on_progress=on_progress,
                         ref_file_ids=ids)
     urls = [a["ref"] for a in atts if a.get("ref")]
     file_atts = [{"url": a["ref"], "filename": a.get("name") or "file"} for a in atts if a.get("ref") and a.get("kind") != "image"]
-    return pweb.ask(prompt, model=model, thread=thread or None, timeout=240, on_progress=on_progress,
+    return pweb.ask(prompt, model=model, thread=thread, timeout=240, on_progress=on_progress,
                     attachments=urls or None, file_attachments=file_atts or None)
 
 
@@ -664,10 +664,13 @@ class Handler(BaseHTTPRequestHandler):
                 emit({"type": "done", "text": text, "thinking": thinking, "model": model,
                       "provider": provider, "sid": sid, "files": files})
             except (pweb.Cancelled, dweb.Cancelled):
+                save_sessions()   # keep a DeepSeek session id created before the cancel
                 emit({"type": "error", "message": "Stopped."})
             except (pweb.WebError, dweb.WebError) as exc:
+                save_sessions()
                 emit({"type": "error", "message": str(exc)[:400]})
             except Exception as exc:  # noqa: BLE001
+                save_sessions()
                 emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"[:400]})
             finally:
                 q.put(None)

@@ -935,6 +935,7 @@ class Bridge:
             self.agent.chat_id = datetime.now().strftime("%Y%m%d-%H%M%S")
             self.agent.chat_path = self.agent.chats_dir / f"{self.agent.chat_id}.json"
             self.agent.task_title = ""
+            self.agent.transcript = []
             self.agent.usage = {"model_calls": 0, "tool_calls": 0}
             info = self.agent.chat_info()
         else:
@@ -973,6 +974,10 @@ class Bridge:
         agent.chat_id = str(rec.get("id") or agent.chat_id)
         agent.chat_path = agent.chats_dir / f"{agent.chat_id}.json"
         agent.task_title = str(rec.get("title") or "")
+        msgs = rec.get("messages")
+        if not isinstance(msgs, list) or not msgs:
+            msgs = agent_mod.transcript_from_log(agent.chat_id)
+        agent.transcript = [m for m in msgs if isinstance(m, dict)][-400:]
         self.agent = agent
         self.save_prefs()
         info = agent.chat_info()
@@ -983,7 +988,7 @@ class Bridge:
             models, fb = [], []
         self.send(ev="resumed", info=info, dir=self.workspace, model=self.model, provider=self.provider,
                   models=models, fallback=fb, preview_port=self.preview_port, title=agent.task_title,
-                  build=self.build_state_payload())
+                  messages=agent.transcript, build=self.build_state_payload())
         self.agent_event("chat", info)
         self._emit_chats()
         return True

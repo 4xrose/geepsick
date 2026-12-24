@@ -359,14 +359,21 @@ class DSBrain:
     def send(self, text: str | None, on_progress=None) -> tuple[str, list[dict[str, Any]]]:
         if text is None:
             text = "Continue."
-        res = dweb.ask(
-            text, model=self.model, thread=self.thread,
-            timeout=int(self.cfg.get("web_timeout") or 240), on_progress=on_progress,
-        )
+        if self.thread is None:
+            self.thread = {}   # dweb.ask writes the DeepSeek session id into this dict in place
+        try:
+            res = dweb.ask(
+                text, model=self.model, thread=self.thread,
+                timeout=int(self.cfg.get("web_timeout") or 240), on_progress=on_progress,
+            )
+        except Exception:
+            if self.thread.get("session_id"):
+                self.has_history = True   # session exists on DeepSeek: keep using it on the next message
+            raise
         prev = self.thread or {}
         meta = {k: v for k, v in (res.get("meta") or {}).items() if v not in (None, "")}
         self.thread = {**prev, **meta}
-        self.has_history = True
+        self.has_history = bool(self.thread)
         if res.get("thinking"):
             self._emit_thinking(res.get("thinking") or "")
         return res.get("text") or "", []
@@ -479,6 +486,57 @@ def _thread_public(thread: dict[str, Any] | None) -> dict[str, Any]:
     return {k: thread.get(k) for k in keys if thread.get(k)}
 
 
+def transcript_from_log(chat_id: str) -> list[dict[str, Any]]:
+    """Rebuild a chat transcript from its sessions/<id>.jsonl log (for chat records saved before transcripts)."""
+    p = SESSIONS_DIR / f"{chat_id}.jsonl"
+    if not p.is_file():
+        return []
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        kind = rec.get("kind")
+        if kind == "user":
+            content = str(rec.get("content") or "")
+            if content.startswith("TOOL RESULT"):
+                continue
+            task = content
+            if "## Task\n" in task:
+                task = task.split("## Task\n", 1)[1]
+                if "\n\n## NOW" in task:
+                    task = task.split("\n\n## NOW", 1)[0]
+            task = task.strip()
+            if task:
+                out.append({"role": "user", "text": task})
+        elif kind == "assistant":
+            calls = rec.get("calls") or []
+            content = str(rec.get("content") or "").strip()
+            if not calls and content:
+                out.append({"role": "assistant", "text": content})
+        elif kind == "tool":
+            name = str(rec.get("name") or "")
+            args = rec.get("arguments") if isinstance(rec.get("arguments"), dict) else {}
+            result = str(rec.get("result") or "")
+            out.append({
+                "role": "tool", "name": name,
+                "preview": short(json.dumps(args, ensure_ascii=False), 140),
+                "result": result[:4000], "error": result.startswith("ERROR:"),
+            })
+        elif kind == "error":
+            out.append({"role": "note", "kind": "error", "text": str(rec.get("message") or "error")[:400]})
+        elif kind == "cancelled":
+            out.append({"role": "note", "kind": "warn", "text": "Stopped by you."})
+    return out[-400:]
+
+
 def find_chat(spec: str) -> dict[str, Any] | None:
     """Resolve 'last', a chat id, a context_uuid or a perplexity.ai URL to a chat record."""
     if not CHATS_DIR.is_dir():
@@ -561,6 +619,7 @@ class Agent:
         self.chats_dir.mkdir(exist_ok=True)
         self.chat_path = self.chats_dir / f"{self.chat_id}.json"
         self.task_title = task_title
+        self.transcript: list[dict[str, Any]] = []   # user / assistant / tool / note turns shown in the UI
 
     def _brief_blocks(self) -> str:
         # New chats start from scratch: nothing about the user or other projects is injected.
@@ -654,11 +713,19 @@ class Agent:
             "updated": datetime.now().isoformat(timespec="seconds"),
             "thread": thread_public,
             "url": url,
+            "messages": self.transcript[-400:],
         }
         try:
             self.chat_path.write_text(json.dumps(rec, indent=1, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
+
+    def _record_message(self, entry: dict[str, Any]) -> None:
+        """Append one user-facing turn to the transcript and persist the chat record."""
+        self.transcript.append(entry)
+        if len(self.transcript) > 400:
+            self.transcript = self.transcript[-400:]
+        self.save_chat()
 
     def _live_progress(self):
         state = {"last": 0.0, "shown": 0}
@@ -710,6 +777,7 @@ class Agent:
         else:
             message = task
         self._log("user", {"content": message if len(message) < 4000 else message[:4000]})
+        self._record_message({"role": "user", "text": task})
         max_steps = int(self.cfg["max_steps"])
         max_parse = int(self.cfg.get("max_parse_retries") or 3)
         enforce = bool(self.cfg.get("enforce_tools", True)) and web
@@ -717,6 +785,7 @@ class Agent:
         parse_failures = 0
         nudges = 0
         tools_in_run = 0
+        empty_retries = 0
 
         for step in range(1, max_steps + 1):
             progress = self._progress_cb() if web else None
@@ -726,12 +795,15 @@ class Agent:
                 if self.on_event is None:
                     sys.stdout.write("\r" + " " * 80 + "\r")
                 self._log("cancelled", {})
+                self.save_chat()
                 self._emit("cancelled", {})
                 return None
             except (pweb.WebError, dweb.WebError, llm.LLMError) as exc:
                 if web and self.on_event is None:
                     sys.stdout.write("\r" + " " * 80 + "\r")
                 self._log("error", {"message": str(exc)})
+                self.save_chat()
+                self._record_message({"role": "note", "text": f"error: {exc}"})
                 self._emit("error", {"message": str(exc)})
                 if self.on_event is None:
                     print(f"model error: {exc}", file=sys.stderr)
@@ -769,6 +841,7 @@ class Agent:
                     self._emit("parse_error", {"error": perr, "text": text[:1200]})
                     if parse_failures > max_parse:
                         msg = f"stopped: the model kept sending unusable tool blocks: {perr}"
+                        self._record_message({"role": "note", "text": msg})
                         self._emit("error", {"message": msg})
                         if self.on_event is None:
                             print(msg, file=sys.stderr)
@@ -792,7 +865,15 @@ class Agent:
                     self._emit("nudge", {"n": nudges, "text": text[:400]})
                     message = NUDGE_TEXT
                     continue
+                if not text.strip() and empty_retries < 1:
+                    # Some web replies come back with no text at all (empty SSE / lost fragment).
+                    # Re-ask once on the same thread before surfacing an empty bubble.
+                    empty_retries += 1
+                    self._log("nudge", {"text": "", "n": "empty-retry"})
+                    message = "Your previous reply was empty. Please send a complete answer to my last message."
+                    continue
                 final = text if text.strip() else "(empty reply)"
+                self._record_message({"role": "assistant", "text": final})
                 self._emit("final", {"text": final})
                 return final
 
@@ -816,10 +897,18 @@ class Agent:
                     self._emit("files_changed", {"name": name})
                 results.append({"id": call.get("id") or f"call_{step}", "name": name, "content": result})
                 self._log("tool", {"name": name, "arguments": args, "result": result[:4000]})
+                self._record_message({
+                    "role": "tool",
+                    "name": name,
+                    "preview": preview,
+                    "result": short(result, 4000),
+                    "error": is_err,
+                })
 
             if self.stop_after_tool and any(
                 r["name"] == self.stop_after_tool and not str(r["content"]).startswith("ERROR:") for r in results
             ):
+                self.save_chat()
                 return None
             if self.brain.uses_native_tools:
                 message = self.brain.add_tool_results(results) or None
@@ -827,6 +916,7 @@ class Agent:
                 message = self.brain.add_tool_results(results) + "\n\nEmit your next `tool` block, or your final answer if the task is done."
 
         msg = f"[stopped] step cap reached ({max_steps} steps)."
+        self._record_message({"role": "note", "text": msg})
         self._emit("stopped", {"max_steps": max_steps, "message": msg})
         if self.on_event is None:
             sys.stdout.write("\r" + " " * 80 + "\r")
