@@ -17,6 +17,10 @@
         <div class="orb small" data-tauri-drag-region></div>
         <span class="tb-name" data-tauri-drag-region>geepsick</span>
         <span class="tb-chip" data-tauri-drag-region>perplexity.ai</span>
+        <span class="tb-health" id="tb-health" title="Provider health — click a dot to re-check">
+          <button class="h-dot wait" id="h-dot-pplx" data-prov="perplexity" title="Perplexity: checking…" aria-label="Perplexity health"></button>
+          <button class="h-dot wait" id="h-dot-ds" data-prov="deepseek" title="DeepSeek: checking…" aria-label="DeepSeek health"></button>
+        </span>
       </div>
       <div class="tb-right">
         <button class="tb-btn" id="btn-toggle-right" title="Toggle preview panel (Ctrl+Shift+B)" aria-label="Toggle preview panel" aria-expanded="true">
@@ -39,6 +43,23 @@
       <!-- sidebar -->
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-inner">
+        <div class="rail" id="rail" aria-label="Quick actions">
+          <button class="rail-btn primary" id="rail-new" title="New chat">
+            <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
+          </button>
+          <button class="rail-btn" id="rail-resume" title="Resume last chat">
+            <svg viewBox="0 0 16 16"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5M3 2.6v2.6h2.6" /></svg>
+          </button>
+          <button class="rail-btn" id="rail-model" title="Switch model">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.2" /><path d="M5.4 8h5.2M8 5.4v5.2" /></svg>
+          </button>
+          <button class="rail-btn" id="rail-auth" title="Sessions & cookies">
+            <svg viewBox="0 0 16 16"><circle cx="5.2" cy="8" r="2.6" /><path d="M7.8 8h6.2M11.4 8v2.4M13.6 8v1.8" /></svg>
+          </button>
+          <button class="rail-btn" id="rail-settings" title="Settings & feature toggles">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" /></svg>
+          </button>
+        </div>
         <div class="brand">
           <div class="orb"></div>
           <div class="brand-text">
@@ -114,13 +135,30 @@
           </div>
         </div>
 
-        <div class="section-label chats-label">Chats <button id="chats-refresh" class="link-btn" title="Refresh chat list">↻</button></div>
+        <div class="side-plan" id="side-plan" aria-label="Session plan">
+          <div class="sp-head"><span class="section-label" style="margin:0">Session plan</span><span id="sp-status" class="sp-status">idle</span></div>
+          <div id="sp-steps" class="sp-steps"><span class="sp-empty">No steps yet — run a task to track progress here.</span></div>
+          <div id="sp-files" class="sp-files"></div>
+        </div>
+
+        <div class="section-label chats-label">Chats
+          <span class="chats-tools">
+            <button id="archived-toggle" class="link-btn hidden" title="Show or hide archived chats">archived</button>
+            <button id="chats-refresh" class="link-btn" title="Refresh chat list">↻</button>
+          </span>
+        </div>
+        <div class="chat-search" id="chat-search-wrap">
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" /><path d="M10.6 10.6L14 14" /></svg>
+          <input id="chat-search" type="text" placeholder="Search chats &amp; messages…" autocomplete="off" spellcheck="false" />
+          <button id="chat-search-clear" class="link-btn hidden" title="Clear search">✕</button>
+        </div>
         <div id="chat-list" class="chat-list"></div>
 
         <div class="sidebar-spacer"></div>
         <div class="stats glass-soft">
           <div class="stat"><span id="stat-mc">0</span><small>model calls</small></div>
           <div class="stat"><span id="stat-tc">0</span><small>tool calls</small></div>
+          <div class="stat stat-tok"><span id="stat-tok">0</span><small>~tokens</small></div>
         </div>
         <button id="btn-open-chat" class="chat-link" disabled>
           <span id="open-chat-text">No chat yet</span>
@@ -138,6 +176,15 @@
               <span id="status-text" class="status-text">Ready</span>
             </div>
             <div class="head-right">
+              <button class="icon-btn small head-act" id="btn-sync-history" title="Sync this chat's history from the provider">
+                <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v3h-3" /></svg>
+              </button>
+              <button class="icon-btn small head-act" id="btn-export" title="Export chat to the workspace (Markdown — Shift-click for JSON)">
+                <svg viewBox="0 0 16 16"><path d="M8 2.6v7.4M5 7.4L8 10.4l3-3M3 12.8h10" /></svg>
+              </button>
+              <button class="icon-btn small head-act" id="btn-share" title="Copy a read-only share link">
+                <svg viewBox="0 0 16 16"><circle cx="12" cy="3.6" r="1.7" /><circle cx="4" cy="8" r="1.7" /><circle cx="12" cy="12.4" r="1.7" /><path d="M5.5 7.1l5-2.7M5.5 8.9l5 2.7" /></svg>
+              </button>
               <div id="build-pill" class="build-pill hidden">
                 <span class="bp-bar"><i id="build-fill"></i></span>
                 <span id="build-label">Building</span>
@@ -165,10 +212,15 @@
             </div>
             <span id="mode-hint" class="mode-hint">one shot — the agent works until the task is done</span>
           </div>
+          <div id="attach-strip" class="attach-strip hidden" aria-label="Attachments"></div>
           <textarea id="input" rows="1" placeholder="Describe a task…  e.g. build a 3D portfolio site and fetch the fonts locally" spellcheck="false"></textarea>
           <div class="composer-row">
-            <span class="hint">Shift+Enter — new line</span>
+            <span class="hint">Shift+Enter — new line · <kbd>Ctrl+K</kbd> commands · type while running to steer</span>
             <div class="composer-btns">
+              <button id="btn-pause" class="btn ghost" disabled title="Pause the agent between steps (click again to resume)">
+                <svg viewBox="0 0 16 16"><path d="M5.6 3.6v8.8M10.4 3.6v8.8" /></svg>
+                <span id="pause-label">Pause</span>
+              </button>
               <button id="btn-stop" class="btn ghost danger" disabled>
                 <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.6" /></svg>
                 Stop
@@ -283,6 +335,7 @@
           <span class="auth-dot" id="auth-dot-ext"></span>
           <span class="auth-name">Browser sync</span>
           <span class="auth-meta" id="auth-ext-meta">extension not paired</span>
+          <button id="ext-sync-btn" class="link-btn" title="Ask the extension to push fresh sessions now">sync now</button>
         </div>
       </div>
 
@@ -335,9 +388,59 @@
         <div id="api-status" class="api-hint">Off — flip the checkbox to serve an OpenAI-compatible endpoint on localhost.</div>
         <div class="api-hint">Use with opencode, kilocode, Cursor, Continue, Aider — any client that speaks OpenAI chat completions. Chat-only (no tool calling); requests are serialised.</div>
       </div>
+
+      <div class="section-label">Features — toggle anything</div>
+      <div class="modal-sub tight">Every extra behavior is switchable and saved to your prefs. Turn checkpoints off to disable snapshotting &amp; rewind entirely; turn off any other feature to hide it and stop its backend work.</div>
+      <div id="options-list" class="options-list"></div>
+      <div class="options-foot">
+        <button id="options-all-on" class="link-btn">Enable all</button>
+        <span class="dot-sep">·</span>
+        <button id="options-all-off" class="link-btn">Disable all</button>
+      </div>
+
+      <div class="section-label" id="profiles-label">Accounts / profiles</div>
+      <div id="profiles-box" class="profiles-box">
+        <div id="profiles-list" class="profiles-list"></div>
+        <div class="profile-add">
+          <input id="profile-name" placeholder="Save current sessions as a new profile…" autocomplete="off" spellcheck="false" />
+          <button id="profile-save" class="btn ghost small">Save profile</button>
+        </div>
+        <div class="api-hint">Profiles keep separate Perplexity / DeepSeek cookie sets in <code>profiles/&lt;name&gt;.env</code> (never shown in the UI). Switching re-verifies the sessions live.</div>
+      </div>
+
+      <div class="section-label" id="auth-ext-label">Browser extension</div>
+      <div class="ext-box" id="ext-box">
+        <span id="settings-ext-status" class="api-hint">—</span>
+        <button id="btn-ext-sync" class="btn ghost small">Request sync now</button>
+      </div>
+
       <div class="modal-actions">
         <button id="settings-cancel" class="btn ghost">Close</button>
         <button id="settings-save" class="btn primary">Save fallback chain</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- command palette -->
+  <div id="palette-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="modal-card palette-card glass">
+      <div class="palette-input">
+        <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" /><path d="M10.6 10.6L14 14" /></svg>
+        <input id="palette-input" type="text" placeholder="Type a command…  new chat, deepseek, export, pause…" autocomplete="off" spellcheck="false" />
+        <kbd>Esc</kbd>
+      </div>
+      <div id="palette-list" class="palette-list"></div>
+    </div>
+  </div>
+
+  <!-- rename modal -->
+  <div id="rename-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Rename chat">
+    <div class="modal-card glass rename-card">
+      <div class="modal-title">Rename chat</div>
+      <input id="rename-input" class="rename-input" maxlength="120" placeholder="Chat title…" autocomplete="off" spellcheck="false" />
+      <div class="modal-actions">
+        <button id="rename-cancel" class="btn ghost">Cancel</button>
+        <button id="rename-save" class="btn primary">Rename</button>
       </div>
     </div>
   </div>

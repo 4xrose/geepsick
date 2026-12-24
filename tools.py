@@ -1,6 +1,7 @@
 """Workspace tools for the geepsick code agent. Standard library only."""
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import json
 import os
@@ -18,6 +19,15 @@ SKIP_DIRS = {
     ".idea", ".vscode", ".agent", ".next", ".cache", ".mypy_cache",
     ".pytest_cache", ".ruff_cache", "dist", "build", "coverage",
 }
+
+# Files that write_file / edit_file refuse to touch without an explicit user OK.
+# Extra patterns can be added per-workspace in <workspace>/.geepsickignore (one glob per line).
+DEFAULT_IGNORE = [
+    ".env", ".env.*", "*.env", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa", "id_ed25519",
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock",
+    "Pipfile.lock", "composer.lock", "Gemfile.lock", "bun.lockb",
+    ".git", "node_modules", ".venv", "venv",
+]
 
 # Commands that need explicit confirmation before running.
 _DESTRUCTIVE_PATTERNS = [
@@ -42,6 +52,28 @@ _DESTRUCTIVE_RE = [re.compile(p, re.IGNORECASE) for p in _DESTRUCTIVE_PATTERNS]
 
 class ToolError(Exception):
     """An error the model should read and recover from."""
+
+
+def make_diff(old: str, new: str, rel: str, existed: bool = True, limit: int = 9000) -> str:
+    """Unified diff between old and new text. New files show a capped preview of added lines."""
+    a = old.splitlines()
+    b = new.splitlines()
+    if existed and a == b:
+        return ""
+    if not existed:
+        head = ["--- /dev/null", f"+++ b/{rel}", f"@@ new file, {len(b)} line(s) @@"]
+        body = ["+" + ln for ln in b[:120]]
+        if len(b) > 120:
+            body.append(f"... [{len(b) - 120} more line(s)]")
+        text = "\n".join(head + body)
+    else:
+        diff = list(difflib.unified_diff(a, b, fromfile=f"a/{rel}", tofile=f"b/{rel}", lineterm="", n=3))
+        if not diff:
+            return ""
+        text = "\n".join(diff)
+    if len(text) > limit:
+        text = text[:limit] + "\n... [diff truncated]"
+    return text
 
 
 def truncate(text: str, limit: int) -> str:
@@ -202,6 +234,8 @@ class Workspace:
         confirm: Callable[[str], bool] | None = None,
         api_key: str | None = None,
         search_url: str | None = None,
+        guard_ignore: bool = False,
+        capture_diff: bool = False,
     ):
         self.root = Path(root).resolve()
         if not self.root.is_dir():
@@ -211,6 +245,9 @@ class Workspace:
         self.confirm = confirm
         self.api_key = api_key
         self.search_url = search_url
+        self.guard_ignore = bool(guard_ignore)
+        self.capture_diff = bool(capture_diff)
+        self.last_diff = ""
 
     # ---------------------------------------------------------------- paths
     def resolve(self, path: str | None) -> Path:
@@ -234,6 +271,56 @@ class Workspace:
 
     def _cut(self, text: str) -> str:
         return truncate(text, self.max_output_chars)
+
+    # ---------------------------------------------------------------- ignore guard
+    def _ignore_rules(self) -> list[str]:
+        rules = list(DEFAULT_IGNORE)
+        f = self.root / ".geepsickignore"
+        if f.is_file():
+            try:
+                for raw in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                    ln = raw.strip()
+                    if ln and not ln.startswith("#"):
+                        rules.append(ln.lstrip("/").replace("\\", "/"))
+            except OSError:
+                pass
+        return rules
+
+    def _is_ignored(self, rel: str) -> bool:
+        rel = rel.replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        parts = [p for p in rel.split("/") if p]
+        if not parts:
+            return False
+        for pat in self._ignore_rules():
+            p = pat.rstrip("/")
+            if not p:
+                continue
+            if fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(parts[-1], p) or fnmatch.fnmatch(rel.lower(), p.lower()):
+                return True
+            if "/" not in p and any(fnmatch.fnmatch(part, p) for part in parts[:-1]):
+                return True
+            if "/" in p and fnmatch.fnmatch(rel, p + "/*"):
+                return True
+        return False
+
+    def _guard(self, rel: str) -> None:
+        if not self.guard_ignore or not self._is_ignored(rel):
+            return
+        allowed = False
+        if self.confirm is not None:
+            try:
+                allowed = bool(self.confirm(
+                    f"Modify protected file: {rel} (matches .geepsickignore / default safety rules: .env, keys, lockfiles, node_modules)"
+                ))
+            except Exception:  # noqa: BLE001
+                allowed = False
+        if not allowed:
+            raise ToolError(
+                f"refused: {rel} is protected (.geepsickignore / default safety rules cover .env, keys, lockfiles, node_modules). "
+                "Ask the user to approve the change, or edit .geepsickignore to remove the pattern."
+            )
 
     # ---------------------------------------------------------------- tools
     def read_file(self, path: str, start_line: int | None = None, end_line: int | None = None) -> str:
@@ -276,11 +363,23 @@ class Workspace:
         p = self.resolve(path)
         if p.is_dir():
             raise ToolError(f"{path} is a directory")
+        rel = self._rel(p)
+        self._guard(rel)
         existed = p.exists()
+        old_text = ""
+        if self.capture_diff and existed:
+            try:
+                raw = p.read_bytes()
+                if b"\x00" not in raw[:4096] and len(raw) <= 1_500_000:
+                    old_text = raw.decode("utf-8", "replace")
+            except OSError:
+                old_text = ""
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8", newline="")
         n = len(content.encode("utf-8"))
-        return f"{'overwrote' if existed else 'created'} {self._rel(p)} ({n} bytes)"
+        if self.capture_diff:
+            self.last_diff = make_diff(old_text, content, rel, existed)
+        return f"{'overwrote' if existed else 'created'} {rel} ({n} bytes)"
 
     def edit_file(self, path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
         if not isinstance(old_string, str) or not isinstance(new_string, str):
@@ -294,6 +393,8 @@ class Workspace:
             raise ToolError(f"file not found: {path}")
         if p.is_dir():
             raise ToolError(f"{path} is a directory")
+        rel = self._rel(p)
+        self._guard(rel)
         text = p.read_text(encoding="utf-8")
         count = text.count(old_string)
         if count == 0:
@@ -311,8 +412,10 @@ class Workspace:
         line_no = text.count("\n", 0, first) + 1
         updated = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
         p.write_text(updated, encoding="utf-8", newline="")
+        if self.capture_diff:
+            self.last_diff = make_diff(text, updated, rel, True)
         n = count if replace_all else 1
-        return f"edited {self._rel(p)}: {n} replacement(s), first change at line {line_no}"
+        return f"edited {rel}: {n} replacement(s), first change at line {line_no}"
 
     def list_dir(self, path: str | None = None) -> str:
         p = self.resolve(path)
@@ -621,6 +724,10 @@ def dispatch(ws: Workspace, name: str, args: dict[str, Any]) -> str:
     func = table.get(name)
     if func is None:
         return f"ERROR: unknown tool {name!r}. Available: {', '.join(sorted(table))}"
+    try:
+        ws.last_diff = ""
+    except Exception:  # noqa: BLE001
+        pass
     try:
         return func(**args)
     except ToolError as exc:

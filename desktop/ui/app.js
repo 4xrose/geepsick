@@ -45,8 +45,23 @@ const state = {
   authBusy: false,
   authOpen: false,
   authManual: false,
-  ext: { paired: false, port: 0, last_sync: null },
+  ext: { paired: false, port: 0, last_sync: null, sync_requested: 0 },
   api: { enabled: false, want: false, port: 8790, key: "", base_url: "", error: "" },
+  options: {},
+  paused: false,
+  attachments: [],
+  transcript: [],
+  chatQuery: "",
+  searchResults: null,
+  searchTimer: null,
+  showArchived: false,
+  profiles: [],
+  profilesActive: "default",
+  paletteOpen: false,
+  paletteItems: [],
+  paletteIdx: 0,
+  renameId: "",
+  renameOpen: false,
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -70,6 +85,48 @@ function fmtWhen(s) {
   if (isNaN(d.getTime())) return "";
   const same = d.toDateString() === new Date().toDateString();
   return same ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+function baseName(p) {
+  const s = String(p || "").replace(/[\\/]+$/, "");
+  const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+function fmtCount(n) {
+  n = Number(n) || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e4) return (n / 1e3).toFixed(1) + "k";
+  return String(Math.round(n));
+}
+function relTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "";
+  const diff = Math.max(0, Date.now() - d.getTime());
+  const m = Math.floor(diff / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return m + "m ago";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h ago";
+  const days = Math.floor(h / 24);
+  if (days < 7) return days + "d ago";
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+function dateKey(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return isNaN(d.getTime()) ? "" : d.toDateString();
+}
+function dateLabel(ts) {
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "";
+  const today = new Date();
+  const y = new Date();
+  y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  const opts = { weekday: "short", month: "short", day: "numeric" };
+  if (d.getFullYear() !== today.getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString([], opts);
 }
 
 const PROVIDERS = {
@@ -119,6 +176,160 @@ function updateProviderUI() {
 
 function send(obj) {
   try { invoke("backend_send", { msg: JSON.stringify(obj) }); } catch (e) { console.error(e); }
+}
+
+/* ------------------------------------------------------------------ feature toggles */
+const OPTION_DEFS = [
+  ["checkpoints", "Checkpoints & rewind", "Snapshot files before every write/edit; rewind any answer to undo later changes and trim the chat."],
+  ["diffs", "Diff previews", "Show a +/- diff under every write_file and edit_file call."],
+  ["ignore", ".geepsickignore guard", "Respect .geepsickignore rules and ask before touching ignored paths."],
+  ["backoff", "Rate-limit backoff & retries", "Retry uploads and PoW challenges with backoff when a provider throttles."],
+  ["health", "Provider health & auto-fallback", "Titlebar health dots re-check both sessions; auto-switch provider if one signs out mid-task."],
+  ["sync_history", "History sync", "Rebuild this chat's transcript from the provider's own thread history."],
+  ["search", "Chat & message search", "Search titles, prompts, answers and tool output across every chat."],
+  ["export", "Export (Markdown / JSON)", "Write the current chat to workspace/exports/."],
+  ["share", "Share links", "Serve a read-only copy of the chat from the local preview server."],
+  ["profiles", "Account profiles", "Keep several cookie sets and switch accounts without re-pasting."],
+  ["steer", "Live steering", "Type while the agent is running to inject guidance at its next step."],
+  ["attachments", "File attachments", "Upload dropped files to the provider together with the task."],
+  ["plan_panel", "Session plan panel", "Sidebar list of steps, tool calls and touched files for the current chat."],
+  ["api_sessions", "Remote session API", "The local API also lists sessions, accepts tasks and streams events."],
+  ["ext_sync", "Browser extension tools", "Request a sync from the extension and show its status in Settings."],
+  ["palette", "Command palette", "Ctrl+K launcher for every action."],
+  ["timestamps", "Message timestamps", "Relative times and date separators in the transcript."],
+  ["icon_rail", "Icon rail when sidebar is collapsed", "Keep a slim quick-action rail instead of hiding the sidebar fully."],
+  ["retry_tool", "Retry failed tool calls", "One-click retry button under a failed tool result."],
+  ["usage", "Token usage estimate", "Approximate token counter in the sidebar stats."],
+  ["chat_org", "Pin / rename / archive chats", "Organise the sidebar chat list."],
+  ["send_to_workspace", "Save generated files to workspace", "Download files the model generates (PDF, CSV, …) straight into the workspace."],
+];
+const OPTION_MAP = Object.fromEntries(OPTION_DEFS.map((d) => [d[0], d]));
+function opt(key) { return state.options[key] !== false; }
+
+function applyOptionsUI() {
+  const app = $("#app");
+  if (!app) return;
+  for (const d of OPTION_DEFS) app.classList.toggle("feat-" + d[0], opt(d[0]));
+  for (const key of Object.keys(state.options || {})) {
+    if (!OPTION_MAP[key]) app.classList.toggle("feat-" + key, !!state.options[key]);
+  }
+  if (!opt("search") && state.searchResults !== null) {
+    state.searchResults = null;
+    state.chatQuery = "";
+    const inp = $("#chat-search");
+    if (inp) inp.value = "";
+    const clr = $("#chat-search-clear");
+    if (clr) clr.classList.add("hidden");
+  }
+  syncRail();
+  renderOptionsList();
+  renderChats();
+  renderProfiles();
+  renderExtSettings();
+  updateHealth();
+  updateSidePlan();
+  updatePauseUI();
+}
+
+function setOptions(patch) {
+  Object.assign(state.options, patch);
+  applyOptionsUI();
+  send({ cmd: "set_options", options: patch });
+}
+
+function renderOptionsList() {
+  const wrap = $("#options-list");
+  if (!wrap) return;
+  if (!wrap.children.length) {
+    const frag = document.createDocumentFragment();
+    for (const [key, label, desc] of OPTION_DEFS) {
+      const row = document.createElement("label");
+      row.className = "opt-row";
+      row.title = desc;
+      row.innerHTML =
+        `<input type="checkbox" class="hidden-chk opt-chk" data-opt="${key}" />` +
+        `<span class="switch"><span class="knob"></span></span>` +
+        `<span class="opt-text"><b>${esc(label)}</b><em>${esc(desc)}</em></span>`;
+      frag.appendChild(row);
+    }
+    wrap.appendChild(frag);
+  }
+  wrap.querySelectorAll(".opt-chk").forEach((chk) => { chk.checked = opt(chk.dataset.opt); });
+}
+
+function updateHealth() {
+  for (const [prov, sel] of [["perplexity", "#h-dot-pplx"], ["deepseek", "#h-dot-ds"]]) {
+    const el = $(sel);
+    if (!el) continue;
+    const a = state.auth[prov] || {};
+    const cls = a.checked === false ? "wait" : (a.ok ? "ok" : "bad");
+    el.className = "h-dot " + cls;
+    el.title = `${providerLabel(prov)}: ${a.checked === false ? "checking…" : (a.ok ? "connected" + (a.user ? " · " + a.user : "") : (a.error || "not connected"))} — click to re-check`;
+  }
+}
+function requestHealth() {
+  for (const prov of ["perplexity", "deepseek"]) {
+    if (state.auth[prov]) state.auth[prov].checked = false;
+  }
+  updateHealth();
+  send({ cmd: "health" });
+}
+
+function renderProfiles() {
+  const wrap = $("#profiles-list");
+  if (!wrap) return;
+  const list = state.profiles || [];
+  wrap.innerHTML = "";
+  for (const p of list) {
+    const row = document.createElement("div");
+    row.className = "profile-row" + (p.active ? " active" : "");
+    const canUse = !p.active;
+    row.innerHTML =
+      `<span class="pr-name">${esc(p.label || p.name)}</span>` +
+      `<span class="pr-badges">` +
+      `<span class="pr-b ${p.perplexity ? "ok" : ""}" title="Perplexity session ${p.perplexity ? "saved" : "missing"}">P</span>` +
+      `<span class="pr-b ${p.deepseek ? "ok" : ""}" title="DeepSeek session ${p.deepseek ? "saved" : "missing"}">D</span>` +
+      `</span>` +
+      `<button class="btn ghost small pr-use" ${canUse ? "" : "disabled"}>${p.active ? "Active" : "Use"}</button>`;
+    const btn = row.querySelector(".pr-use");
+    if (btn && canUse) btn.addEventListener("click", () => {
+      if (state.busy) { toast("warn", "A task is still running. Stop it first."); return; }
+      send({ cmd: "switch_profile", name: p.name });
+    });
+    wrap.appendChild(row);
+  }
+}
+
+function saveProfile() {
+  const inp = $("#profile-name");
+  const name = inp.value.trim();
+  if (!name) { toast("warn", "Give the profile a name first."); inp.focus(); return; }
+  if (/^default$/i.test(name)) { toast("warn", "Pick a name other than 'default'."); return; }
+  send({ cmd: "save_profile", name });
+  inp.value = "";
+}
+
+function renderExtSettings() {
+  const st = $("#settings-ext-status");
+  if (!st) return;
+  const ext = state.ext || {};
+  const ls = ext.last_sync;
+  if (ls && ls.results) {
+    const parts = [];
+    for (const p of ["perplexity", "deepseek"]) {
+      const r = ls.results[p];
+      if (r) parts.push(`${providerLabel(p)} ${r.ok ? "✓" : "✗"}`);
+    }
+    const when = fmtWhen(new Date((ls.at || 0) * 1000).toISOString());
+    st.textContent = `Last sync ${when || ""}${ls.trigger ? " (" + ls.trigger + ")" : ""}: ${parts.join(" · ")}.`;
+    st.className = "api-hint " + (Object.values(ls.results).some((r) => r && r.ok) ? "ok" : "err");
+  } else if (ext.paired) {
+    st.textContent = `Paired on 127.0.0.1:${ext.port || "?"} — waiting for the extension to push a session.`;
+    st.className = "api-hint ok";
+  } else {
+    st.textContent = ext.port ? "Not paired yet — open the extension popup or visit perplexity.ai / chat.deepseek.com to pair." : "Extension bridge offline.";
+    st.className = "api-hint";
+  }
 }
 
 /* ------------------------------------------------------------------ toasts */
@@ -177,12 +388,15 @@ function setBusy(b) {
   state.busy = b;
   $("#btn-run").disabled = b;
   $("#btn-stop").disabled = !b;
+  const pauseBtn = $("#btn-pause");
+  if (pauseBtn) pauseBtn.disabled = !b;
   $("#btn-new").disabled = b;
   $("#btn-resume").disabled = b;
   $("#model-btn").disabled = b;
   $("#chk-auto").disabled = b;
   $$("#mode-seg .seg-btn").forEach((x) => { x.disabled = b; });
   if (!b) {
+    state.paused = false;
     state.awaitingApproval = false;
     state.approvalBusy = false;
     renderPlanActions();
@@ -191,6 +405,18 @@ function setBusy(b) {
       setStatus("Ready", "idle");
     }
   }
+  updatePauseUI();
+  updateSidePlan();
+}
+function updatePauseUI() {
+  const btn = $("#btn-pause");
+  if (!btn) return;
+  const paused = !!state.paused && !!state.busy;
+  btn.disabled = !state.busy;
+  btn.classList.toggle("active", paused);
+  const lbl = $("#pause-label");
+  if (lbl) lbl.textContent = paused ? "Resume" : "Pause";
+  btn.title = paused ? "Resume the agent" : "Pause the agent between steps (click again to resume)";
 }
 
 /* ------------------------------------------------------------------ model chooser */
@@ -252,6 +478,12 @@ function positionPicker() {
 }
 function openPicker() {
   if (state.busy) return;
+  const layout = $(".layout");
+  if (layout && layout.classList.contains("side-collapsed")) {
+    togglePanel("left");
+    setTimeout(openPicker, 380);
+    return;
+  }
   if (!state.models.length) { send({ cmd: "list_models", refresh: true }); toast("warn", "Models are still loading…"); return; }
   state.pickerOpen = true;
   positionPicker();
@@ -280,6 +512,10 @@ function openSettings() {
   state.settingsDraft = state.fallback.slice();
   renderFallbackList();
   renderApi();
+  renderOptionsList();
+  renderProfiles();
+  renderExtSettings();
+  send({ cmd: "list_profiles" });
   $("#fallback-add-input").value = "";
   $("#settings-modal").classList.remove("hidden");
 }
@@ -401,8 +637,12 @@ function updateAuthBadge() {
 }
 function setExtState(x) {
   if (!x || typeof x !== "object") return;
-  state.ext = { paired: !!x.paired, port: Number(x.port || 0), last_sync: x.last_sync || null };
+  state.ext = {
+    paired: !!x.paired, port: Number(x.port || 0), last_sync: x.last_sync || null,
+    sync_requested: Number(x.sync_requested || 0),
+  };
   renderExtRow();
+  renderExtSettings();
 }
 function renderExtRow() {
   const dot = $("#auth-dot-ext");
@@ -543,24 +783,104 @@ function useDeepSeekInstead() {
 }
 
 /* ------------------------------------------------------------------ chat history */
+function hlText(text, q) {
+  const t = String(text == null ? "" : text);
+  if (!q) return esc(t);
+  const i = t.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return esc(t);
+  return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + q.length)) + "</mark>" + esc(t.slice(i + q.length));
+}
+function chatItemEl(c) {
+  const m = modelById(c.model);
+  const provKey = (m && m.provider) || (c.provider === "deepseek" ? "DEEPSEEK" : "PERPLEXITY");
+  const el = document.createElement("div");
+  el.className = "chat-item" + (c.id === state.chatId ? " active" : "") + (c.archived ? " archived" : "");
+  el.dataset.id = c.id;
+  el.title = `${c.title}\n${c.url || ""}`;
+  const ws = c.workspace ? baseName(c.workspace) : "";
+  el.innerHTML =
+    `<button type="button" class="ci-main">` +
+      `<span class="ci-title">` +
+        (c.pinned ? `<svg class="ci-pin" viewBox="0 0 16 16"><path d="M8 2.4l5.6 5.6L8 13.6 2.4 8z"/></svg>` : "") +
+        `<span class="t">${esc(c.title || "(untitled)")}</span>` +
+      `</span>` +
+      `<span class="ci-meta">${badgeHtml(provKey)}<span>${esc(m ? m.label : (c.model || "?"))}</span><span>·</span><span>${esc(fmtWhen(c.updated))}</span>` +
+        (ws ? `<span class="ci-ws" title="${esc(c.workspace || "")}">${esc(ws)}</span>` : "") +
+      `</span>` +
+    `</button>` +
+    `<span class="ci-acts">` +
+      `<button type="button" class="ci-act" data-act="pin" title="${c.pinned ? "Unpin" : "Pin to top"}"><svg viewBox="0 0 16 16"><circle cx="8" cy="4.6" r="2.1"/><path d="M8 6.7v6.6M5.8 4.6h4.4"/></svg></button>` +
+      `<button type="button" class="ci-act" data-act="rename" title="Rename"><svg viewBox="0 0 16 16"><path d="M2.8 13.2l.5-2.6L10.6 3.3l2.1 2.1-7.3 7.3-2.6.5zM9.4 4.5l2.1 2.1"/></svg></button>` +
+      `<button type="button" class="ci-act" data-act="archive" title="${c.archived ? "Restore from archive" : "Archive"}"><svg viewBox="0 0 16 16"><rect x="2.2" y="3" width="11.6" height="3" rx="0.9"/><path d="M3.4 6v6.3c0 .4.3.7.7.7h7.8c.4 0 .7-.3.7-.7V6M6.4 8.6h3.2"/></svg></button>` +
+    `</span>`;
+  el.querySelector(".ci-main").addEventListener("click", () => { if (!state.busy) send({ cmd: "open_chat", id: c.id }); });
+  el.querySelectorAll(".ci-act").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const act = btn.dataset.act;
+    if (act === "pin") send({ cmd: "pin_chat", id: c.id, pinned: !c.pinned });
+    else if (act === "rename") openRename(c.id, c.title || "");
+    else if (act === "archive") send({ cmd: "archive_chat", id: c.id, archived: !c.archived });
+  }));
+  return el;
+}
 function renderChats() {
   const wrap = $("#chat-list");
+  if (!wrap) return;
   wrap.innerHTML = "";
   const chats = state.chats || [];
-  if (!chats.length) { wrap.innerHTML = `<div class="chat-empty">No chats yet — your sessions will appear here.</div>`; return; }
-  for (const c of chats) {
-    const m = modelById(c.model);
-    const provKey = c.provider === "deepseek" ? "DEEPSEEK" : (m ? m.provider : "");
-    const el = document.createElement("button");
-    el.type = "button";
-    el.className = "chat-item" + (c.id === state.chatId ? " active" : "");
-    el.title = `${c.title}\n${c.url || ""}`;
-    el.innerHTML =
-      `<span class="ci-title">${esc(c.title || "(untitled)")}</span>` +
-      `<span class="ci-meta">${badgeHtml(provKey)}<span>${esc(m ? m.label : (c.model || "?"))}</span><span>·</span><span>${esc(fmtWhen(c.updated))}</span></span>`;
-    el.addEventListener("click", () => { if (!state.busy) send({ cmd: "open_chat", id: c.id }); });
-    wrap.appendChild(el);
+  const anyArch = chats.some((c) => c.archived);
+  const archBtn = $("#archived-toggle");
+  if (archBtn) {
+    archBtn.classList.toggle("hidden", !(anyArch && opt("chat_org")));
+    archBtn.textContent = state.showArchived ? "hide archived" : "show archived";
+    archBtn.classList.toggle("active", state.showArchived);
   }
+  if (state.searchResults !== null) {
+    const q = state.chatQuery || "";
+    const res = state.searchResults || [];
+    if (!res.length) { wrap.innerHTML = `<div class="chat-empty">No chats match "${esc(q)}".</div>`; return; }
+    const head = document.createElement("div");
+    head.className = "sr-count";
+    head.textContent = `${res.length} chat(s) match "${q}"`;
+    wrap.appendChild(head);
+    for (const r of res) {
+      const m = modelById(r.model);
+      const provKey = (m && m.provider) || (r.provider === "deepseek" ? "DEEPSEEK" : "PERPLEXITY");
+      const el = document.createElement("div");
+      el.className = "sr-item";
+      const hit0 = (r.hits && r.hits[0]) || null;
+      el.innerHTML =
+        `<div class="sr-title">${hlText(r.title || "(untitled)", q)}</div>` +
+        `<div class="sr-meta">${badgeHtml(provKey)}<span>${esc(m ? m.label : (r.model || "?"))}</span><span>·</span><span>${esc(fmtWhen(r.updated))}</span></div>` +
+        (r.hits || []).slice(0, 2).map((h) => `<div class="sr-hit"><em>${esc(h.role || "")}</em>${hlText(h.snippet || "", q)}</div>`).join("");
+      el.addEventListener("click", () => {
+        if (state.busy) return;
+        const msg = { cmd: "open_chat", id: r.id };
+        if (hit0) msg.focus_index = hit0.index;
+        send(msg);
+      });
+      wrap.appendChild(el);
+    }
+    return;
+  }
+  if (!chats.length) { wrap.innerHTML = `<div class="chat-empty">No chats yet — your sessions will appear here.</div>`; return; }
+  const visible = chats.filter((c) => state.showArchived || !c.archived);
+  const pinned = visible.filter((c) => c.pinned && !c.archived);
+  const normal = visible.filter((c) => !c.pinned && !c.archived);
+  const archived = visible.filter((c) => c.archived);
+  const addGroup = (label, list) => {
+    if (!list.length) return;
+    if (label) {
+      const g = document.createElement("div");
+      g.className = "chat-group-label";
+      g.textContent = label;
+      wrap.appendChild(g);
+    }
+    for (const c of list) wrap.appendChild(chatItemEl(c));
+  };
+  addGroup(pinned.length ? "Pinned" : "", pinned);
+  addGroup((pinned.length || archived.length) ? "Chats" : "", normal);
+  addGroup("Archived", archived);
 }
 
 /* ------------------------------------------------------------------ transcript */
@@ -580,24 +900,65 @@ function updateToBottom() {
   $("#btn-bottom").classList.toggle("hidden", !far);
 }
 function timeLabel() { return `<span class="stamp">${nowTime()}</span>`; }
+function stampHtml(ts) { return ts ? `<span class="stamp" title="${esc(String(ts))}">${esc(relTime(ts))}</span>` : ""; }
+function dateSepEl(ts) {
+  const el = document.createElement("div");
+  el.className = "date-sep";
+  el.textContent = dateLabel(ts);
+  return el;
+}
+function appendFileCards(parent, files) {
+  const list = (files || []).filter((f) => f && typeof f === "object" && f.url);
+  if (!list.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "file-cards";
+  for (const f of list.slice(0, 12)) {
+    const card = document.createElement("div");
+    card.className = "file-card";
+    const size = f.size ? fmtBytes(Number(f.size)) : "";
+    card.innerHTML =
+      `<span class="fc-ico"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3M6 8h4M6 10.4h4"/></svg></span>` +
+      `<span class="fc-body"><b>${esc(f.name || "file")}</b><small>${esc([size, String(f.type || "").toLowerCase()].filter(Boolean).join(" · ") || "generated file")}</small></span>` +
+      `<button type="button" class="fc-btn fc-open" data-open="${esc(f.url)}">Open</button>` +
+      `<button type="button" class="fc-btn fc-save" title="Download into the workspace" data-url="${esc(f.url)}" data-name="${esc(f.name || "file")}" data-asset="${esc(f.asset_id || "")}">Save to workspace</button>`;
+    wrap.appendChild(card);
+  }
+  parent.appendChild(wrap);
+}
 
-function appendUser(text) {
+function appendUser(text, ts) {
   const w = transcript().querySelector(".welcome");
   if (w) w.remove();
+  if (opt("timestamps") && ts) {
+    const last = transcript().querySelectorAll(".date-sep");
+    const lastSep = last.length ? last[last.length - 1] : null;
+    const lk = lastSep ? (lastSep.dataset.dkey || "") : "";
+    if (dateKey(ts) !== lk) {
+      const sep = dateSepEl(ts);
+      sep.dataset.dkey = dateKey(ts);
+      transcript().appendChild(sep);
+    }
+  }
   const el = document.createElement("div");
   el.className = "msg user";
   el.innerHTML = `<div><div class="bubble">${esc(text)}</div>${timeLabel()}</div>`;
   transcript().appendChild(el);
+  state.transcript.push({ role: "user", text, ts: ts || new Date().toISOString() });
   scrollBottom(true);
+  updateSidePlan();
 }
-function appendAssistant(text) {
+function appendAssistant(text, files) {
   const pin = nearBottom();
   const el = document.createElement("div");
   el.className = "msg assistant";
-  el.innerHTML = `<div class="avatar"></div><div class="content md">${renderMarkdown(text)}</div>`;
+  el.innerHTML = `<div class="avatar"></div><div class="content"><div class="md">${renderMarkdown(text)}</div></div>`;
+  const content = el.querySelector(".content");
+  appendFileCards(content, files);
   transcript().appendChild(el);
+  state.transcript.push({ role: "assistant", text, files: files && files.length ? files : undefined, ts: new Date().toISOString() });
   if (pin) scrollBottom(true); else updateToBottom();
   bindCopy(el);
+  updateSidePlan();
 }
 function removeStream() {
   if (state.streamEl) { try { state.streamEl.remove(); } catch (_) {} state.streamEl = null; }
@@ -614,6 +975,26 @@ function updateStream(text) {
   c.innerHTML = esc(text) + `<span class="cursor-blink"></span>`;
   scrollBottom(false);
 }
+function diffHtml(diff, path) {
+  const lines = String(diff || "").split("\n");
+  let add = 0, del = 0;
+  const body = [];
+  for (const ln of lines) {
+    let cls = "d-ln d-ctx";
+    if (ln.startsWith("+++") || ln.startsWith("---")) cls = "d-ln d-file";
+    else if (ln.startsWith("@@")) cls = "d-ln d-hunk";
+    else if (ln.startsWith("+")) { cls = "d-ln d-add"; add++; }
+    else if (ln.startsWith("-")) { cls = "d-ln d-del"; del++; }
+    body.push(`<span class="${cls}">${esc(ln) || " "}</span>`);
+  }
+  const p = String(path || "");
+  return `<div class="diff"><div class="diff-bar">` +
+    `<span class="diff-path">${esc(p || "change")}</span>` +
+    `<span class="diff-stat"><span class="ds-a">+${add}</span> <span class="ds-d">−${del}</span></span>` +
+    `<button type="button" class="diff-open" data-path="${esc(p)}">Open</button>` +
+    `<button type="button" class="diff-toggle">Hide</button></div>` +
+    `<div class="diff-body">${body.join("")}</div></div>`;
+}
 function appendTool(name, preview) {
   const pin = nearBottom();
   const el = document.createElement("div");
@@ -621,20 +1002,50 @@ function appendTool(name, preview) {
   el.innerHTML =
     `<div class="tool-line"><span class="t-ico"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v3h-3"/></svg></span><span class="t-name">${esc(name)}</span><span class="t-args">${esc(preview || "")}</span></div>`;
   transcript().appendChild(el);
+  state.transcript.push({ role: "tool", name, preview: preview || "", result: "", pending: true });
   if (pin) scrollBottom(true); else updateToBottom();
+  updateSidePlan();
   return el;
 }
-function finishTool(name, result, isError) {
+function finishTool(p) {
+  const name = p.name || "";
+  const isError = !!p.error;
+  const result = p.result;
+  // mirror into state.transcript: update the last pending tool entry with this name
+  let entry = null;
+  for (let i = state.transcript.length - 1; i >= 0; i--) {
+    const m = state.transcript[i];
+    if (m && m.role === "tool" && m.pending && m.name === name) { entry = m; break; }
+  }
+  if (!entry) { entry = { role: "tool", name, preview: p.preview || "" }; state.transcript.push(entry); }
+  entry.result = String(result || "");
+  entry.error = isError;
+  entry.pending = false;
+  if (p.cp != null) entry.cp = p.cp;
+  if (p.diff) { entry.diff = p.diff; entry.path = p.path || ""; }
+  const pin = nearBottom();
   const calls = transcript().querySelectorAll(".tool-call.spin");
   const call = calls[calls.length - 1];
-  if (!call) return;
-  const pin = nearBottom();
-  call.classList.remove("spin");
-  const res = document.createElement("div");
-  res.className = "tool-res " + (isError ? "error" : "done");
-  res.textContent = isError ? String(result || "ERROR").replace(/^ERROR:\s*/, "") : short(String(result || "ok"), 240);
-  call.appendChild(res);
+  if (call) {
+    call.classList.remove("spin");
+    const res = document.createElement("div");
+    res.className = "tool-res " + (isError ? "error" : "done");
+    res.textContent = isError ? String(result || "ERROR").replace(/^ERROR:\s*/, "") : short(String(result || "ok"), 240);
+    call.appendChild(res);
+    if (p.diff) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = diffHtml(p.diff, p.path);
+      call.appendChild(tmp.firstElementChild);
+    }
+    if (isError) {
+      const tools = document.createElement("div");
+      tools.className = "msg-tools";
+      tools.innerHTML = `<button type="button" class="msg-tool tool-retry" data-retry="${esc(name)}" title="Retry this exact tool call">↻ Retry</button>`;
+      call.appendChild(tools);
+    }
+  }
   if (pin) scrollBottom(true); else updateToBottom();
+  updateSidePlan();
 }
 function buildNote(text, cls) {
   const el = document.createElement("div");
@@ -657,6 +1068,7 @@ function welcome(resumed) {
   const t = transcript();
   t.innerHTML = "";
   state.planEl = null;
+  state.transcript = [];
   const el = document.createElement("div");
   el.className = "welcome";
   if (resumed) {
@@ -679,27 +1091,51 @@ function welcome(resumed) {
   }
   t.appendChild(el);
   if (state.build) renderPlanCard();
+  updateSidePlan();
 }
 
 /* Re-render a saved chat's history (user / tool / assistant / note entries) from the bridge. */
-function renderTranscript(msgs) {
+function focusMessage(idx) {
+  const t = transcript();
+  const el = t.querySelector(`[data-index="${Number(idx)}"]`);
+  if (!el) return;
+  try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (_) { el.scrollIntoView(); }
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 1800);
+}
+
+function renderTranscript(msgs, focusIndex) {
   const t = transcript();
   t.innerHTML = "";
   state.planEl = null;
   state.streamEl = null;
+  state.transcript = Array.isArray(msgs) ? msgs.slice() : [];
   let shown = 0;
-  for (const m of msgs) {
-    if (!m || typeof m !== "object") continue;
+  let curDate = "";
+  const list = Array.isArray(msgs) ? msgs : [];
+  list.forEach((m, i) => {
+    if (!m || typeof m !== "object") return;
     const role = String(m.role || "");
+    if (opt("timestamps") && m.ts) {
+      const dk = dateKey(m.ts);
+      if (dk && dk !== curDate) {
+        curDate = dk;
+        const sep = dateSepEl(m.ts);
+        sep.dataset.dkey = dk;
+        t.appendChild(sep);
+      }
+    }
     if (role === "user") {
       const el = document.createElement("div");
       el.className = "msg user";
-      el.innerHTML = `<div><div class="bubble">${esc(String(m.text || ""))}</div></div>`;
+      el.dataset.index = i;
+      el.innerHTML = `<div><div class="bubble">${esc(String(m.text || ""))}</div>${stampHtml(m.ts)}</div>`;
       t.appendChild(el);
       shown++;
     } else if (role === "tool") {
       const el = document.createElement("div");
       el.className = "tool-call";
+      el.dataset.index = i;
       el.innerHTML =
         `<div class="tool-line"><span class="t-ico"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.6v3h-3"/></svg></span><span class="t-name">${esc(String(m.name || ""))}</span><span class="t-args">${esc(String(m.preview || ""))}</span></div>`;
       const res = document.createElement("div");
@@ -707,25 +1143,56 @@ function renderTranscript(msgs) {
       res.className = "tool-res " + (m.error ? "error" : "done");
       res.textContent = m.error ? raw.replace(/^ERROR:\s*/, "") : short(raw || "ok", 240);
       el.appendChild(res);
+      if (m.diff) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = diffHtml(m.diff, m.path || "");
+        el.appendChild(tmp.firstElementChild);
+      }
+      if (m.error) {
+        const tools = document.createElement("div");
+        tools.className = "msg-tools";
+        tools.innerHTML = `<button type="button" class="msg-tool tool-retry" data-retry="${esc(String(m.name || ""))}" title="Retry this tool call">↻ Retry</button>`;
+        el.appendChild(tools);
+      }
+      if (typeof m.cp === "number") {
+        const tools = document.createElement("div");
+        tools.className = "msg-tools";
+        tools.innerHTML = `<button type="button" class="msg-tool rewind-btn" data-rewind="${i}" title="Rewind to before this tool call — undo this file change and everything after it">↺ Undo this change</button>`;
+        el.appendChild(tools);
+      }
       t.appendChild(el);
       shown++;
     } else if (role === "assistant") {
       const el = document.createElement("div");
       el.className = "msg assistant";
-      el.innerHTML = `<div class="avatar"></div><div class="content md">${renderMarkdown(String(m.text || ""))}</div>`;
+      el.dataset.index = i;
+      el.innerHTML = `<div class="avatar"></div><div class="content"><div class="md">${renderMarkdown(String(m.text || ""))}</div></div>`;
+      const content = el.querySelector(".content");
+      appendFileCards(content, m.files || []);
+      const canRewind = i < list.length - 1;
+      const tools = document.createElement("div");
+      tools.className = "msg-tools";
+      tools.innerHTML =
+        (canRewind ? `<button type="button" class="msg-tool rewind-btn" data-rewind="${i + 1}" title="Rewind here — undo file changes made after this answer and trim the chat">↺ Rewind here</button>` : "") +
+        stampHtml(m.ts);
+      if (tools.innerHTML) content.appendChild(tools);
       t.appendChild(el);
       bindCopy(el);
       shown++;
     } else if (role === "note") {
       const text = String(m.text || "");
-      if (!text) continue;
-      t.appendChild(buildNote(text, m.kind || (text.startsWith("error:") ? "error" : "")));
+      if (!text) return;
+      const el = buildNote(text, m.kind || (text.startsWith("error:") ? "error" : ""));
+      el.dataset.index = i;
+      t.appendChild(el);
       shown++;
     }
-  }
+  });
   if (!shown) { welcome(true); return; }
   t.scrollTop = t.scrollHeight;
   updateToBottom();
+  updateSidePlan();
+  if (focusIndex != null) focusMessage(focusIndex);
 }
 
 /* ------------------------------------------------------------------ plan card */
@@ -822,6 +1289,62 @@ function updateBuildPill() {
   $("#build-label").textContent = `Build ${done}/${ms.length}`;
 }
 
+/* ------------------------------------------------------------------ side session plan */
+function openFileInViewer(path) {
+  if (!path) return;
+  const ext = (String(path).split(".").pop() || "").toLowerCase();
+  state.selFile = path;
+  if (["html", "htm", "svg", "png", "jpg", "jpeg", "gif", "webp", "css", "js", "json", "md", "txt", "csv"].includes(ext)) {
+    openPreview(path);
+  } else {
+    setRightTab("files");
+    renderTree();
+  }
+}
+function updateSidePlan() {
+  const steps = $("#sp-steps");
+  const filesBox = $("#sp-files");
+  const statusEl = $("#sp-status");
+  if (!steps || !statusEl) return;
+  const list = state.transcript || [];
+  const stepsHtml = [];
+  const seen = new Set();
+  const fileItems = [];
+  for (const m of list) {
+    if (!m || typeof m !== "object") continue;
+    if (m.role === "user" && m.text) {
+      stepsHtml.push(`<div class="sp-step prompt"><span class="sp-ico">▸</span><span class="sp-txt">${esc(short(m.text, 64))}</span></div>`);
+    } else if (m.role === "tool") {
+      const st = m.pending ? "run" : (m.error ? "err" : "ok");
+      const mark = m.pending ? "…" : (m.error ? "✗" : "✓");
+      stepsHtml.push(`<div class="sp-step ${st}"><span class="sp-ico">${mark}</span><span class="sp-txt"><b>${esc(String(m.name || "tool"))}</b>${esc(short(String(m.preview || ""), 44))}</span></div>`);
+      if (m.diff && m.path && !seen.has(m.path)) { seen.add(m.path); fileItems.push(m.path); }
+    } else if (m.role === "assistant" && Array.isArray(m.files)) {
+      for (const f of m.files) {
+        if (f && f.name && !f.url && !seen.has(f.name)) { seen.add(f.name); fileItems.push(f.name); }
+      }
+    }
+  }
+  const status = state.paused && state.busy ? "paused" : (state.busy ? "running" : (stepsHtml.length ? "done" : "idle"));
+  statusEl.textContent = status;
+  statusEl.className = "sp-status " + status;
+  if (stepsHtml.length) steps.innerHTML = stepsHtml.slice(-40).join("");
+  else steps.innerHTML = `<span class="sp-empty">No steps yet — run a task to track progress here.</span>`;
+  steps.scrollTop = steps.scrollHeight;
+  if (filesBox) {
+    filesBox.innerHTML = "";
+    for (const p of fileItems.slice(-14)) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "sp-file";
+      chip.title = p + " — open in the viewer";
+      chip.textContent = baseName(p);
+      chip.addEventListener("click", () => openFileInViewer(p));
+      filesBox.appendChild(chip);
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ markdown */
 function renderInline(escaped) {
   // split on ** first so bold can wrap inline code spans ( **Step 1: `file.html`** )
@@ -905,6 +1428,8 @@ function applyInfo(info) {
   const u = info.usage || {};
   $("#stat-mc").textContent = u.model_calls != null ? u.model_calls : 0;
   $("#stat-tc").textContent = u.tool_calls != null ? u.tool_calls : 0;
+  const tok = $("#stat-tok");
+  if (tok) tok.textContent = fmtCount(u.tokens || 0);
   if (info.chat_id) state.chatId = info.chat_id;
   if (info.url) state.chatUrl = info.url;
   const link = $("#btn-open-chat");
@@ -1087,12 +1612,58 @@ function startRun(mode, text) {
   if (state.busy) return;
   if (!state.dir) { toast("error", "Choose a workspace folder first."); return; }
   state.busy = true;
+  state.paused = false;
   setBusy(true);
   setStatus(mode === "task" ? "Sending to perplexity.ai…" : (mode === "build" ? "Planning the build…" : "Continuing the build…"), "working");
-  send({ cmd: "run", task: text, dir: state.dir, model: state.model, auto_yes: state.autoYes, mode });
+  const msg = { cmd: "run", task: text, dir: state.dir, model: state.model, auto_yes: state.autoYes, mode };
+  if (mode === "task" && opt("attachments") && state.attachments.length) {
+    msg.attachments = state.attachments.map((a) => a.path);
+    state.attachments = [];
+    renderAttachStrip();
+  }
+  send(msg);
+}
+function renderAttachStrip() {
+  const strip = $("#attach-strip");
+  if (!strip) return;
+  const list = state.attachments || [];
+  strip.classList.toggle("hidden", !list.length);
+  strip.innerHTML = "";
+  list.forEach((a, i) => {
+    const chip = document.createElement("span");
+    chip.className = "attach-chip";
+    chip.title = a.path;
+    chip.innerHTML = `<span class="ac-name">${esc(baseName(a.path))}</span><button type="button" class="link-btn" data-i="${i}" title="Remove attachment">✕</button>`;
+    strip.appendChild(chip);
+  });
+}
+function addAttachments(paths) {
+  const list = state.attachments || (state.attachments = []);
+  const have = new Set(list.map((a) => a.path));
+  let added = 0;
+  for (const p of paths || []) {
+    const path = String(p || "").trim();
+    if (!path || have.has(path)) continue;
+    have.add(path);
+    list.push({ path });
+    added++;
+  }
+  renderAttachStrip();
+  return added;
+}
+function steerNow() {
+  if (!opt("steer")) { toast("warn", "Live steering is off — turn it on in Settings."); return; }
+  if (!state.busy) return;
+  const ta = $("#input");
+  const text = ta.value.trim();
+  if (!text) { toast("warn", "Type a note to steer the agent with."); ta.focus(); return; }
+  send({ cmd: "steer", text });
+  ta.value = "";
+  autoGrow();
+  appendNote(`Steering queued — it applies at the next step: “${short(text, 160)}”`, "warn");
 }
 function runTask() {
-  if (state.busy) return;
+  if (state.busy) { steerNow(); return; }
   const ta = $("#input");
   let text = ta.value.trim();
   if (!text) { toast("warn", "Type a task first."); ta.focus(); return; }
@@ -1102,7 +1673,7 @@ function runTask() {
   else if (/^\/continue\s*$/i.test(text)) { ta.value = ""; autoGrow(); startRun("continue_build", ""); return; }
   if (!state.models.length && !state.initDone) { toast("warn", "Still loading — one moment."); return; }
   if (mode === "build") state.build = null;
-  appendUser(text);
+  appendUser(text, new Date().toISOString());
   ta.value = ""; autoGrow();
   startRun(mode, text);
 }
@@ -1194,6 +1765,9 @@ function handleEvent(ev) {
     case "init": {
       state.initDone = true;
       state.provider = ev.provider === "deepseek" ? "deepseek" : "perplexity";
+      state.options = ev.options || {};
+      state.paused = false;
+      state.attachments = [];
       state.models = ev.models || [];
       state.model = ev.model || "";
       state.fallback = ev.fallback || [];
@@ -1209,6 +1783,8 @@ function handleEvent(ev) {
       updateProviderUI();
       updateModelUI();
       renderFallbackDatalist();
+      renderAttachStrip();
+      applyOptionsUI();
       renderChats();
       welcome(false);
       if (ev.build) { renderPlanCard(); appendNote("A previous build plan was found in .geepsick/ — press Continue build to resume.", "warn"); }
@@ -1230,6 +1806,7 @@ function handleEvent(ev) {
       }
       // cookie check: any dead session (or a dead primary) brings up the paste popup
       updateAuthBadge();
+      updateHealth();
       if (state.authOpen) renderAuth();
       else if (!state.auth.perplexity.ok || !state.auth[state.provider].ok) {
         openAuthModal(!state.auth.perplexity.ok ? "perplexity" : state.provider);
@@ -1268,6 +1845,7 @@ function handleEvent(ev) {
         if (state.authOpen && !state.authManual) closeAuthModal();
       }
       updateAuthBadge();
+      updateHealth();
       break;
     case "model":
       state.model = ev.model; updateModelUI(); break;
@@ -1298,16 +1876,32 @@ function handleEvent(ev) {
       scheduleRefresh();
       break;
     case "imported":
-      if (ev.paths && ev.paths.length) { insertIntoInput(ev.paths); toast("ok", `Attached ${ev.paths.length} file(s)`); scheduleRefresh(); }
+      if (ev.paths && ev.paths.length) {
+        if (opt("attachments")) {
+          const n = addAttachments(ev.paths);
+          toast("ok", n ? `Attached ${n} file(s) — they upload with your next task` : "Already attached");
+        } else {
+          insertIntoInput(ev.paths);
+          toast("ok", `Attached ${ev.paths.length} file(s)`);
+        }
+        scheduleRefresh();
+      }
       break;
     case "chats":
       state.chats = ev.chats || []; renderChats(); break;
     case "new_chat":
-      state.chatUrl = ""; state.chatId = "";
+      state.chatUrl = "";
+      state.chatId = (ev.info && ev.info.chat_id) || "";
       state.build = null;
       state.awaitingApproval = false;
+      state.paused = false;
+      state.attachments = [];
+      renderAttachStrip();
+      if (state.chatQuery) clearChatSearch();
       applyInfo(ev.info || { usage: { model_calls: 0, tool_calls: 0 }, url: "" });
       welcome(false);
+      updatePauseUI();
+      updateSidePlan();
       setStatus("New chat ready — next task opens a fresh thread on " + providerHost(state.provider), "idle");
       $("#input").focus();
       break;
@@ -1318,13 +1912,19 @@ function handleEvent(ev) {
       if (ev.provider) state.provider = ev.provider === "deepseek" ? "deepseek" : "perplexity";
       if (Array.isArray(ev.models)) state.models = ev.models;
       if (Array.isArray(ev.fallback)) state.fallback = ev.fallback;
+      if (ev.options) state.options = ev.options;
+      state.paused = false;
+      state.attachments = [];
+      renderAttachStrip();
       state.build = ev.build ? { ...ev.build, current: -1 } : null;
       state.chatId = (ev.info && ev.info.chat_id) || "";
       state.chatUrl = (ev.info && ev.info.url) || "";
       $("#dir-path").textContent = state.dir; $("#dir-path").title = state.dir;
       updateProviderUI();
       updateModelUI();
-      if (Array.isArray(ev.messages) && ev.messages.length) renderTranscript(ev.messages);
+      if (state.chatQuery) clearChatSearch();
+      applyOptionsUI();
+      if (Array.isArray(ev.messages) && ev.messages.length) renderTranscript(ev.messages, ev.focus_index == null ? -1 : Number(ev.focus_index));
       else welcome(true);
       applyInfo(ev.info || {});
       if (state.build) renderPlanCard();
@@ -1350,6 +1950,8 @@ function handleEvent(ev) {
       if (ev.api) setApiState(ev.api);
       if (state.authOpen) renderAuth();
       updateAuthBadge();
+      updateHealth();
+      renderExtSettings();
       break;
     case "api": {
       setApiState(ev.api || {});
@@ -1370,6 +1972,7 @@ function handleEvent(ev) {
         toast("warn", `Browser sync: ${providerLabel(prov)} session rejected — ${short(ev.error || "expired", 70)}`, 6000);
       }
       updateAuthBadge();
+      updateHealth();
       break;
     }
     case "cookie_result": {
@@ -1391,8 +1994,85 @@ function handleEvent(ev) {
         $("#auth-input").focus();
       }
       updateAuthBadge();
+      updateHealth();
       break;
     }
+    case "options":
+      state.options = ev.options || {};
+      applyOptionsUI();
+      break;
+    case "health": {
+      const a = normAuth(ev.auth || {});
+      state.auth = a;
+      updateAuthBadge();
+      updateHealth();
+      if (state.authOpen) renderAuth();
+      const okText = (prov) => (a[prov] && a[prov].ok ? "✓" : "✗");
+      toast(a[state.provider] && a[state.provider].ok ? "ok" : "warn", `Health — Perplexity ${okText("perplexity")} · DeepSeek ${okText("deepseek")}`, 3600);
+      if (!(a[state.provider] && a[state.provider].ok) && (a[state.provider] && a[state.provider].checked)) openAuthModal(state.provider === "deepseek" ? "deepseek" : "perplexity", true);
+      break;
+    }
+    case "profiles": {
+      state.profiles = Array.isArray(ev.profiles) ? ev.profiles : [];
+      state.profilesActive = ev.active || "default";
+      renderProfiles();
+      break;
+    }
+    case "shared":
+      if (ev.url) copyText(ev.url, "Share link");
+      break;
+    case "exported":
+      if (ev.path) toast("ok", `Exported ${String(ev.format || "").toUpperCase()} → ${ev.path}`);
+      refreshFiles();
+      break;
+    case "artifact_saved":
+      if (ev.path) toast("ok", `Saved ${ev.name || baseName(ev.path)} (${fmtBytes(ev.size || 0)})`);
+      refreshFiles();
+      if (ev.path && /\.(html?|svg)$/i.test(ev.path)) openPreview(ev.path);
+      break;
+    case "search_results": {
+      const a = String(ev.query || "").trim().toLowerCase();
+      const b = String(state.chatQuery || "").trim().toLowerCase();
+      if (a !== b) break; // stale reply for an older query
+      state.searchResults = Array.isArray(ev.results) ? ev.results : [];
+      renderChats();
+      break;
+    }
+    case "rewound":
+      if (ev.chat_id) state.chatId = ev.chat_id;
+      if (Array.isArray(ev.messages)) renderTranscript(ev.messages);
+      else welcome(false);
+      refreshFiles();
+      reloadPreview();
+      refreshChatsSoon();
+      break;
+    case "checkpoints": {
+      const items = Array.isArray(ev.checkpoints) ? ev.checkpoints : [];
+      if (!items.length) {
+        toast("info", ev.enabled === false ? "Checkpoints & rewind are off in Settings." : "No file checkpoints in this chat yet.");
+      } else {
+        const last = items[items.length - 1] || {};
+        toast("info", `${items.length} checkpoint(s) in this chat · latest: ${last.tool || "write"} ${last.path || ""}`.trim(), 4200);
+      }
+      break;
+    }
+    case "sync_result":
+      if (ev.ok) {
+        if (ev.chat_id && ev.chat_id === state.chatId && Array.isArray(ev.messages)) renderTranscript(ev.messages);
+        refreshChatsSoon();
+      }
+      break;
+    case "paused":
+      state.paused = !!ev.paused && state.busy;
+      updatePauseUI();
+      updateSidePlan();
+      if (state.busy) setStatus(state.paused ? "Paused — press Resume to continue" : "Running…", state.paused ? "idle" : "working");
+      break;
+    case "steer_queued":
+      break; // steerNow() already appended the note locally
+    case "ext":
+      setExtState(ev.ext || ev);
+      break;
     case "backend_exit":
       setBusy(false);
       setStatus("Backend stopped", "error");
@@ -1426,7 +2106,17 @@ function handleAgent(kind, p) {
       appendTool(p.name, p.preview || "");
       break;
     case "tool_result":
-      finishTool(p.name, p.result, !!p.error);
+      finishTool(p);
+      break;
+    case "tool_retried": {
+      removeStream();
+      appendTool(p.name || "tool", p.preview || "");
+      finishTool(Object.assign({}, p, { preview: p.preview || "" }));
+      setStatus(`Retried ${p.name || "tool"}${p.error ? " — failed again" : " — ok"}`, p.error ? "error" : "working");
+      break;
+    }
+    case "steer_applied":
+      appendNote(`Steering applied — the agent picked up your note: “${short(String(p.text || ""), 140)}”`, "good");
       break;
     case "files_changed":
       scheduleRefresh();
@@ -1458,9 +2148,14 @@ function handleAgent(kind, p) {
       setStatus("Error: " + short(p.message || "", 70), "error");
       toast("error", String(p.message || "Error"));
       break;
+    case "attachments_uploaded": {
+      const names = Array.isArray(p.names) ? p.names : [];
+      appendNote(`Uploaded ${names.length || "your"} attachment(s)${p.provider ? " to " + providerLabel(p.provider) : ""}${names.length ? ": " + short(names.join(", "), 120) : ""}`, "good");
+      break;
+    }
     case "final":
       removeStream();
-      appendAssistant(p.text || "");
+      appendAssistant(p.text || "", p.files || []);
       break;
     case "chat":
       applyInfo(p);
@@ -1473,6 +2168,10 @@ function handleAgent(kind, p) {
       removeStream();
       if (state.build && state.busy) break; // build runs emit their own build_done
       setBusy(false);
+      state.paused = false;
+      updatePauseUI();
+      if (Array.isArray(p.messages) && p.messages.length) renderTranscript(p.messages);
+      else updateSidePlan();
       if (p.info) applyInfo(p.info);
       if (p.error) {
         appendNote(p.error, "error");
@@ -1481,6 +2180,7 @@ function handleAgent(kind, p) {
         setStatus("Done — type a follow-up, or press New chat for a fresh thread.", "idle");
         notifyDone(true);
       } else {
+        appendNote("Stopped.", "warn");
         setStatus("Stopped.", "idle");
       }
       refreshFiles();
@@ -1509,6 +2209,157 @@ let chatsTimer = null;
 function refreshChatsSoon() {
   if (chatsTimer) return;
   chatsTimer = setTimeout(() => { chatsTimer = null; send({ cmd: "list_chats" }); }, 500);
+}
+
+/* ------------------------------------------------------------------ rename modal */
+function openRename(id, title) {
+  state.renameId = id || "";
+  state.renameOpen = true;
+  const inp = $("#rename-input");
+  inp.value = title || "";
+  $("#rename-modal").classList.remove("hidden");
+  setTimeout(() => { inp.focus(); inp.select(); }, 30);
+}
+function closeRename() {
+  state.renameOpen = false;
+  state.renameId = "";
+  $("#rename-modal").classList.add("hidden");
+}
+function saveRename() {
+  const id = state.renameId;
+  const title = ($("#rename-input").value || "").trim();
+  if (!title) { toast("warn", "Type a title first."); $("#rename-input").focus(); return; }
+  if (id) send({ cmd: "rename_chat", id, title });
+  closeRename();
+}
+function clearChatSearch() {
+  state.chatQuery = "";
+  state.searchResults = null;
+  const inp = $("#chat-search");
+  if (inp) inp.value = "";
+  const clr = $("#chat-search-clear");
+  if (clr) clr.classList.add("hidden");
+  renderChats();
+}
+
+/* ------------------------------------------------------------------ command palette */
+function paletteCommands() {
+  const cmds = [];
+  const add = (label, hint, run) => cmds.push({ label, hint: hint || "", run });
+  const needIdle = (fn) => () => { if (state.busy) { toast("warn", "Busy — stop the current task first."); return; } fn(); };
+  const needChat = (fn) => needIdle(() => { if (!state.chatId) { toast("warn", "No chat open yet — send a task first."); return; } fn(); });
+  add("New chat", "fresh thread", needIdle(() => send({ cmd: "new_chat" })));
+  add("Resume last chat", "pick up where you left off", needIdle(() => send({ cmd: "resume_last" })));
+  add("Switch model…", "open the model picker", openPicker);
+  if (state.provider !== "perplexity") add("Provider: Perplexity", "claudefable52 · web session", needIdle(() => send({ cmd: "set_provider", provider: "perplexity" })));
+  if (state.provider !== "deepseek") add("Provider: DeepSeek", "chat.deepseek.com", needIdle(() => send({ cmd: "set_provider", provider: "deepseek" })));
+  add(state.autoYes ? "Turn off auto-approve" : "Turn on auto-approve", "skip confirm modals", () => {
+    state.autoYes = !state.autoYes;
+    $("#chk-auto").checked = state.autoYes;
+    send({ cmd: "set_auto", auto_yes: state.autoYes });
+  });
+  add("Sessions & cookies", "paste or re-check providers", () => openAuthModal(state.provider === "deepseek" ? "deepseek" : "perplexity", true));
+  add("Settings & feature toggles", "everything on one screen", openSettings);
+  add("Re-check provider health", "live verify Perplexity + DeepSeek", requestHealth);
+  add("Toggle sidebar", "chats & history", () => togglePanel("left"));
+  add("Toggle preview panel", "preview & files", () => togglePanel("right"));
+  if (state.busy) {
+    add(state.paused ? "Resume agent" : "Pause agent", "between steps", () => send({ cmd: "pause", paused: !state.paused }));
+    add("Stop task", "cancel the run", () => { setStatus("Stopping…", "working"); send({ cmd: "cancel" }); });
+  }
+  if (opt("export")) {
+    add("Export chat — Markdown", "save .md into workspace/exports", needChat(() => send({ cmd: "export_chat", format: "md", chat_id: state.chatId })));
+    add("Export chat — JSON", "save .json into workspace/exports", needChat(() => send({ cmd: "export_chat", format: "json", chat_id: state.chatId })));
+  }
+  if (opt("share")) add("Share chat link", "copy a read-only link", needChat(() => send({ cmd: "share_chat", chat_id: state.chatId })));
+  if (opt("sync_history")) add("Sync history from provider", "pull messages from the web chat", needChat(() => send({ cmd: "sync_history", chat_id: state.chatId })));
+  if (opt("checkpoints")) add("List file checkpoints", "snapshots kept for this chat", needChat(() => send({ cmd: "checkpoints_list", chat_id: state.chatId })));
+  if (opt("search")) add("Search chats", "find chats & messages", () => {
+    if (!panelOpen("left")) togglePanel("left");
+    setTimeout(() => { const i = $("#chat-search"); if (i) i.focus(); }, 60);
+  });
+  add("Reload preview", "refresh the right-hand iframe", reloadPreview);
+  const cur = state.chats.find((c) => c.id && c.id === state.chatId);
+  if (cur) add(cur.pinned ? "Unpin current chat" : "Pin current chat", cur.title || "", () => send({ cmd: "pin_chat", id: cur.id, pinned: !cur.pinned }));
+  for (const [key, label] of OPTION_DEFS) {
+    const on = opt(key);
+    add((on ? "Turn off: " : "Turn on: ") + label, "feature toggle", () => { setOptions({ [key]: !on }); toast("info", `${label} ${on ? "off" : "on"}`); });
+  }
+  for (const c of state.chats.slice(0, 24)) {
+    if (!c || !c.id) continue;
+    add("Open chat: " + (c.title || "untitled"), relTime(c.updated), needIdle(() => send({ cmd: "open_chat", id: c.id })));
+  }
+  return cmds;
+}
+function paletteFilter(q) {
+  const tokens = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const scored = [];
+  for (const c of paletteCommands()) {
+    const hay = (c.label + " " + c.hint).toLowerCase();
+    if (!tokens.every((t) => hay.includes(t))) continue;
+    let score = 0;
+    const first = tokens[0] || "";
+    if (c.label.toLowerCase().startsWith(first)) score += 10;
+    if (first && c.label.toLowerCase().includes(first)) score += 4;
+    scored.push({ c, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 60).map((s) => s.c);
+}
+function renderPalette(q) {
+  state.paletteItems = paletteFilter(q);
+  if (state.paletteIdx >= state.paletteItems.length) state.paletteIdx = 0;
+  const list = $("#palette-list");
+  if (!state.paletteItems.length) {
+    list.innerHTML = `<div class="palette-empty">No matching commands.</div>`;
+    return;
+  }
+  list.innerHTML = "";
+  state.paletteItems.forEach((c, i) => {
+    const el = document.createElement("div");
+    el.className = "palette-item" + (i === state.paletteIdx ? " sel" : "");
+    el.dataset.i = String(i);
+    el.innerHTML = `<span class="pal-label">${esc(c.label)}</span><span class="pal-hint">${esc(c.hint)}</span>`;
+    el.addEventListener("mouseenter", () => {
+      if (state.paletteIdx === i) return;
+      state.paletteIdx = i;
+      paintPaletteSel();
+    });
+    el.addEventListener("click", () => runPaletteItem(i));
+    list.appendChild(el);
+  });
+}
+function paintPaletteSel() {
+  $$("#palette-list .palette-item").forEach((el, i) => {
+    el.classList.toggle("sel", i === state.paletteIdx);
+    if (i === state.paletteIdx && el.scrollIntoView) el.scrollIntoView({ block: "nearest" });
+  });
+}
+function movePalette(d) {
+  const n = state.paletteItems.length;
+  if (!n) return;
+  state.paletteIdx = (state.paletteIdx + d + n) % n;
+  paintPaletteSel();
+}
+function closePalette() {
+  state.paletteOpen = false;
+  $("#palette-modal").classList.add("hidden");
+}
+function runPaletteItem(i) {
+  const cmd = state.paletteItems[i];
+  closePalette();
+  if (cmd && typeof cmd.run === "function") setTimeout(cmd.run, 0);
+}
+function runPaletteSel() { runPaletteItem(state.paletteIdx); }
+function openPalette() {
+  if (!opt("palette")) { toast("warn", "Command palette is off — turn it on in Settings."); return; }
+  state.paletteOpen = true;
+  state.paletteIdx = 0;
+  const inp = $("#palette-input");
+  inp.value = "";
+  $("#palette-modal").classList.remove("hidden");
+  renderPalette("");
+  setTimeout(() => inp.focus(), 30);
 }
 
 /* ------------------------------------------------------------------ wiring */
@@ -1574,6 +2425,34 @@ function bindUI() {
   $("#settings-cancel").addEventListener("click", closeSettings);
   $("#settings-modal").addEventListener("click", (e) => { if (e.target.id === "settings-modal") closeSettings(); });
 
+  // feature toggles
+  $("#options-list").addEventListener("change", (e) => {
+    const chk = e.target.closest(".opt-chk");
+    if (!chk || !chk.dataset.opt) return;
+    setOptions({ [chk.dataset.opt]: !!chk.checked });
+  });
+  $("#options-all-on").addEventListener("click", () => {
+    const patch = {};
+    for (const [key] of OPTION_DEFS) patch[key] = true;
+    setOptions(patch);
+    toast("ok", "All features on");
+  });
+  $("#options-all-off").addEventListener("click", () => {
+    const patch = {};
+    for (const [key] of OPTION_DEFS) patch[key] = false;
+    setOptions(patch);
+    toast("info", "All optional features off");
+  });
+
+  // profiles
+  $("#profile-save").addEventListener("click", saveProfile);
+  $("#profile-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveProfile(); } });
+
+  // extension sync + health dots
+  $("#btn-ext-sync").addEventListener("click", () => send({ cmd: "request_ext_sync" }));
+  $("#ext-sync-btn").addEventListener("click", () => send({ cmd: "request_ext_sync" }));
+  $$("#tb-health .h-dot").forEach((d) => d.addEventListener("click", () => requestHealth()));
+
   // workspace / actions
   $("#dir-btn").addEventListener("click", () => { if (!state.busy) send({ cmd: "pick_folder" }); });
   $("#btn-new").addEventListener("click", () => { if (!state.busy) send({ cmd: "new_chat" }); });
@@ -1582,12 +2461,51 @@ function bindUI() {
   $("#chats-refresh").addEventListener("click", () => send({ cmd: "list_chats" }));
   $("#btn-open-chat").addEventListener("click", () => { if (state.chatUrl) invoke("open_url", { url: state.chatUrl }); });
 
+  // icon rail when the sidebar is collapsed
+  const railGo = (fn) => () => {
+    const layout = $(".layout");
+    if (layout && layout.classList.contains("side-collapsed")) {
+      togglePanel("left");
+      setTimeout(fn, 340);
+    } else {
+      fn();
+    }
+  };
+  $("#rail-new").addEventListener("click", railGo(() => { if (!state.busy) send({ cmd: "new_chat" }); }));
+  $("#rail-resume").addEventListener("click", railGo(() => { if (!state.busy) send({ cmd: "resume_last" }); }));
+  $("#rail-model").addEventListener("click", railGo(() => openPicker()));
+  $("#rail-auth").addEventListener("click", railGo(() => openAuthModal(state.provider === "deepseek" ? "deepseek" : "perplexity", true)));
+  $("#rail-settings").addEventListener("click", railGo(openSettings));
+
+  // chat search + archived
+  const chatSearchInput = $("#chat-search");
+  chatSearchInput.addEventListener("input", () => {
+    if (!opt("search")) { toast("warn", "Chat search is off — turn it on in Settings."); chatSearchInput.value = ""; return; }
+    const q = chatSearchInput.value.trim();
+    $("#chat-search-clear").classList.toggle("hidden", !q);
+    state.chatQuery = q;
+    clearTimeout(state.searchTimer);
+    if (!q) { state.searchResults = null; renderChats(); return; }
+    state.searchTimer = setTimeout(() => send({ cmd: "search_chats", query: q }), 220);
+  });
+  chatSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); clearChatSearch(); chatSearchInput.blur(); }
+  });
+  $("#chat-search-clear").addEventListener("click", () => { clearChatSearch(); chatSearchInput.focus(); });
+  $("#archived-toggle").addEventListener("click", () => { state.showArchived = !state.showArchived; renderChats(); });
+
+  // chat header actions
+  $("#btn-sync-history").addEventListener("click", () => { if (state.busy) { toast("warn", "Busy — stop the current task first."); return; } if (!state.chatId) { toast("warn", "No chat open yet — send a task first."); return; } send({ cmd: "sync_history", chat_id: state.chatId }); });
+  $("#btn-export").addEventListener("click", (e) => { if (!state.chatId) { toast("warn", "No chat open yet — send a task first."); return; } send({ cmd: "export_chat", format: e.shiftKey ? "json" : "md", chat_id: state.chatId }); });
+  $("#btn-share").addEventListener("click", () => { if (!state.chatId) { toast("warn", "No chat open yet — send a task first."); return; } send({ cmd: "share_chat", chat_id: state.chatId }); });
+
   // composer + mode
   $$("#mode-seg .seg-btn").forEach((b) => b.addEventListener("click", () => { if (!state.busy) setMode(b.dataset.mode); }));
   const ta = $("#input");
   ta.addEventListener("input", autoGrow);
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runTask(); } });
   $("#btn-run").addEventListener("click", runTask);
+  $("#btn-pause").addEventListener("click", () => { if (state.busy) send({ cmd: "pause", paused: !state.paused }); });
   $("#btn-stop").addEventListener("click", () => { if (state.busy) { setStatus("Stopping…", "working"); send({ cmd: "cancel" }); } });
 
   // composer drag & drop (internal file tree -> path)
@@ -1609,7 +2527,45 @@ function bindUI() {
   t.addEventListener("scroll", updateToBottom);
   t.addEventListener("click", (e) => {
     const a = e.target.closest("a[data-href]");
-    if (a) { e.preventDefault(); invoke("open_url", { url: a.dataset.href }); }
+    if (a) { e.preventDefault(); invoke("open_url", { url: a.dataset.href }); return; }
+    const dt = e.target.closest(".diff-toggle");
+    if (dt) {
+      const diff = dt.closest(".diff");
+      if (diff) { const collapsed = diff.classList.toggle("collapsed"); dt.textContent = collapsed ? "Show" : "Hide"; }
+      return;
+    }
+    const dop = e.target.closest(".diff-open");
+    if (dop) { openFileInViewer(dop.dataset.path || ""); return; }
+    const rt = e.target.closest(".tool-retry");
+    if (rt) {
+      if (state.busy) { toast("warn", "Busy — stop the current task first."); return; }
+      if (!opt("retry_tool")) { toast("warn", "Retry tool calls is off — turn it on in Settings."); return; }
+      setStatus(`Retrying ${rt.dataset.retry || "tool"}…`, "working");
+      send({ cmd: "retry_tool", name: rt.dataset.retry || "" });
+      return;
+    }
+    const rw = e.target.closest(".rewind-btn");
+    if (rw) {
+      if (state.busy) { toast("warn", "Busy — stop the current task first."); return; }
+      if (!opt("checkpoints")) { toast("warn", "Checkpoints & rewind are off — turn them on in Settings."); return; }
+      send({ cmd: "rewind", message_index: Number(rw.dataset.rewind), chat_id: state.chatId });
+      return;
+    }
+    const fco = e.target.closest(".fc-open");
+    if (fco && fco.dataset.open) { invoke("open_url", { url: fco.dataset.open }); return; }
+    const fcs = e.target.closest(".fc-save");
+    if (fcs) {
+      if (!opt("send_to_workspace")) { toast("warn", "Save to workspace is off — turn it on in Settings."); return; }
+      toast("info", "Saving " + (fcs.dataset.name || "file") + "…");
+      send({ cmd: "save_artifact", url: fcs.dataset.url || "", name: fcs.dataset.name || "", asset_id: fcs.dataset.asset || "" });
+      return;
+    }
+  });
+  $("#attach-strip").addEventListener("click", (e) => {
+    const rm = e.target.closest("button[data-i]");
+    if (!rm) return;
+    const i = Number(rm.dataset.i);
+    if (i >= 0) { state.attachments.splice(i, 1); renderAttachStrip(); }
   });
   $("#btn-bottom").addEventListener("click", () => scrollBottom(true));
 
@@ -1655,6 +2611,11 @@ function bindUI() {
 
   // modals escape + panel shortcuts
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      if (state.paletteOpen) closePalette(); else openPalette();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
       togglePanel(e.shiftKey ? "right" : "left");
@@ -1664,12 +2625,34 @@ function bindUI() {
       if (state.authOpen) closeAuthModal();
       else if (!$("#modal").classList.contains("hidden")) answerConfirm(false);
       else if (!$("#settings-modal").classList.contains("hidden")) closeSettings();
+      else if (state.renameOpen) closeRename();
+      else if (state.paletteOpen) closePalette();
       else if (state.pickerOpen) closePicker();
     }
   });
   $("#modal-allow").addEventListener("click", () => answerConfirm(true));
   $("#modal-deny").addEventListener("click", () => answerConfirm(false));
   $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") answerConfirm(false); });
+
+  // palette modal
+  const palInput = $("#palette-input");
+  palInput.addEventListener("input", () => { state.paletteIdx = 0; renderPalette(palInput.value); });
+  palInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); movePalette(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); movePalette(-1); }
+    else if (e.key === "Enter") { e.preventDefault(); runPaletteSel(); }
+    else if (e.key === "Escape") { e.stopPropagation(); closePalette(); }
+  });
+  $("#palette-modal").addEventListener("click", (e) => { if (e.target.id === "palette-modal") closePalette(); });
+
+  // rename modal
+  $("#rename-save").addEventListener("click", saveRename);
+  $("#rename-cancel").addEventListener("click", closeRename);
+  $("#rename-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); saveRename(); }
+    else if (e.key === "Escape") { e.stopPropagation(); closeRename(); }
+  });
+  $("#rename-modal").addEventListener("click", (e) => { if (e.target.id === "rename-modal") closeRename(); });
 
   // restore splitter width (keeps the chat column at least 400px wide)
   try {
@@ -1684,8 +2667,9 @@ function bindUI() {
 function rightWidthBounds() {
   const layout = $(".layout");
   const rootStyle = getComputedStyle(document.documentElement);
-  const sidebar = layout && layout.classList.contains("side-collapsed")
-    ? 0
+  const collapsed = layout && layout.classList.contains("side-collapsed");
+  const sidebar = collapsed
+    ? ((layout && layout.classList.contains("rail")) ? 54 : 0)
     : (parseFloat(rootStyle.getPropertyValue("--side-w")) || 276);
   const max = Math.max(300, Math.min(640, window.innerWidth - sidebar - 46 - 420));
   return { min: 300, max };
@@ -1703,11 +2687,20 @@ function panelOpen(which) {
   if (!layout) return true;
   return !layout.classList.contains(which === "left" ? "side-collapsed" : "right-collapsed");
 }
+function syncRail() {
+  const layout = $(".layout");
+  if (!layout) return;
+  const on = layout.classList.contains("side-collapsed") && opt("icon_rail");
+  layout.classList.toggle("rail", on);
+  const left = $("#btn-toggle-left");
+  if (left) left.title = on ? "Expand sidebar  (Ctrl+B)" : "Collapse sidebar  (Ctrl+B)";
+}
 function updatePanelButtons() {
   const left = $("#btn-toggle-left");
   const right = $("#btn-toggle-right");
   if (left) left.setAttribute("aria-expanded", String(panelOpen("left")));
   if (right) right.setAttribute("aria-expanded", String(panelOpen("right")));
+  syncRail();
 }
 function loadPanelState() {
   const layout = $(".layout");
@@ -1721,6 +2714,7 @@ function loadPanelState() {
   layout.classList.toggle("side-collapsed", !leftOpen);
   layout.classList.toggle("right-collapsed", !rightOpen);
   updatePanelButtons();
+  syncRail();
   if (state.pickerOpen) closePicker();
 }
 function togglePanel(which) {
@@ -1731,6 +2725,7 @@ function togglePanel(which) {
   const collapsed = layout.classList.toggle(cls);
   try { localStorage.setItem(key, collapsed ? "0" : "1"); } catch (_) {}
   updatePanelButtons();
+  syncRail();
   if (which === "left") {
     if (state.pickerOpen) closePicker();
     // the preview pane width may change when the sidebar opens/closes
@@ -1761,6 +2756,7 @@ async function bindOsDragDrop() {
 }
 
 async function boot() {
+  applyOptionsUI();
   bindUI();
   await bindOsDragDrop();
   await listen("backend", (event) => {

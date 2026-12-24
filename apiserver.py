@@ -104,12 +104,14 @@ class ApiServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, addr: tuple[str, int], key: str, route_cb: Callable[[str], tuple[str, str]],
                  ask_cb: Callable[[str, str, str, Callable[[str], None] | None, int], dict[str, Any]],
-                 models_cb: Callable[[], list[dict[str, Any]]] | None = None):
+                 models_cb: Callable[[], list[dict[str, Any]]] | None = None,
+                 extra_cb: Callable[[str, str, dict[str, Any] | None], tuple[int, dict[str, Any]] | None] | None = None):
         super().__init__(addr, _ApiHandler)
         self.api_key = key
         self.route_cb = route_cb
         self.ask_cb = ask_cb
         self.models_cb = models_cb or (lambda: [])
+        self.extra_cb = extra_cb
         self.ask_lock = threading.Lock()   # web clients share one cancel slot -> one call at a time
         self.started_at = time.time()
 
@@ -167,7 +169,8 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0].rstrip("/") or "/"
+        raw_path = self.path or "/"
+        path = raw_path.split("?", 1)[0].rstrip("/") or "/"
         if path in ("/v1/health", "/health"):
             self._json(200, {"ok": True, "app": "geepsick", "uptime": round(time.time() - self.server.started_at, 1)})
             return
@@ -175,6 +178,14 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
             st, obj = _err("missing or invalid API key (Authorization: Bearer <key>)", 401, "authentication_error")
             self._json(st, obj)
             return
+        if self.server.extra_cb is not None and (path.startswith("/v1/sessions") or path.startswith("/v1/events") or path.startswith("/v1/tasks")):
+            try:
+                res = self.server.extra_cb("GET", raw_path, None)
+            except Exception as exc:  # noqa: BLE001
+                res = _err(f"session control failed: {type(exc).__name__}: {exc}", 500, "server_error")
+            if res is not None:
+                self._json(res[0], res[1])
+                return
         if path == "/v1/models":
             self._json(200, {"object": "list", "data": self.server.models_cb()})
             return
@@ -191,13 +202,40 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
         self._json(st, obj)
 
     def do_POST(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0].rstrip("/") or "/"
-        if path != "/v1/chat/completions":
+        raw_path = self.path or "/"
+        path = raw_path.split("?", 1)[0].rstrip("/") or "/"
+        extra_route = path.startswith("/v1/sessions") or path.startswith("/v1/tasks") or path.startswith("/v1/events")
+        if path != "/v1/chat/completions" and not extra_route:
             st, obj = _err(f"unknown route: {path}", 404, "not_found_error")
             self._json(st, obj)
             return
         if not self._authorized():
             st, obj = _err("missing or invalid API key (Authorization: Bearer <key>)", 401, "authentication_error")
+            self._json(st, obj)
+            return
+        if extra_route:
+            body: Any = None
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > 0:
+                body, bad = self._read_json()
+                if bad is not None:
+                    self._json(bad[0], bad[1])
+                    return
+            if self.server.extra_cb is None:
+                st, obj = _err(f"unknown route: {path}", 404, "not_found_error")
+                self._json(st, obj)
+                return
+            try:
+                res = self.server.extra_cb("POST", raw_path, body if isinstance(body, dict) else {})
+            except Exception as exc:  # noqa: BLE001
+                res = _err(f"session control failed: {type(exc).__name__}: {exc}", 500, "server_error")
+            if res is not None:
+                self._json(res[0], res[1])
+                return
+            st, obj = _err(f"unknown route: {path}", 404, "not_found_error")
             self._json(st, obj)
             return
         body, bad = self._read_json()
@@ -370,9 +408,10 @@ def _usage(prompt: str, completion: str) -> dict[str, int]:
 
 def start(port: int, key: str, route_cb: Callable[[str], tuple[str, str]],
           ask_cb: Callable[[str, str, str, Callable[[str], None] | None, int], dict[str, Any]],
-          models_cb: Callable[[], list[dict[str, Any]]] | None = None) -> ApiServer:
+          models_cb: Callable[[], list[dict[str, Any]]] | None = None,
+          extra_cb: Callable[[str, str, dict[str, Any] | None], tuple[int, dict[str, Any]] | None] | None = None) -> ApiServer:
     """Bind 127.0.0.1:<port>; raises OSError if the port is taken."""
-    srv = ApiServer(("127.0.0.1", int(port)), key, route_cb, ask_cb, models_cb)
+    srv = ApiServer(("127.0.0.1", int(port)), key, route_cb, ask_cb, models_cb, extra_cb)
     threading.Thread(target=srv.serve_forever, daemon=True, name="geepsick-api").start()
     return srv
 

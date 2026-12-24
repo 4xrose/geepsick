@@ -45,6 +45,9 @@ class Cancelled(WebError):
 # --- cancellation support (GUI Stop button) ---------------------------------
 _ACTIVE_PROC: subprocess.Popen | None = None
 _CANCEL_REQUESTED = False
+BACKOFF_ENABLED = True   # cache proof-of-work headers + retry on stale PoW (bridge toggles via Settings)
+_POW_CACHE: dict[str, tuple[str, float]] = {}
+POW_CACHE_MAX_TTL = 60.0
 
 
 def cancel_active() -> bool:
@@ -211,6 +214,10 @@ def _solve_pow(challenge: dict[str, Any]) -> dict[str, Any]:
 
 
 def pow_header(target_path: str = COMPLETION_PATH) -> str:
+    now = time.time()
+    hit = _POW_CACHE.get(target_path)
+    if hit and hit[1] > now:
+        return hit[0]
     resp = _post_json("/api/v0/chat/create_pow_challenge", {"target_path": target_path})
     bd = _unwrap(resp, "pow challenge")
     challenge = bd.get("challenge") or {}
@@ -219,7 +226,20 @@ def pow_header(target_path: str = COMPLETION_PATH) -> str:
         "algorithm": ans["algorithm"], "challenge": ans["challenge"], "salt": ans["salt"],
         "answer": ans["answer"], "signature": ans["signature"], "target_path": target_path,
     }
-    return base64.b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode()
+    header = base64.b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode()
+    if BACKOFF_ENABLED:
+        ttl = POW_CACHE_MAX_TTL
+        try:
+            exp = float(challenge.get("expire_at") or 0)
+            if exp > 1e11:      # milliseconds
+                exp = exp / 1000.0
+            if exp > 0:
+                ttl = max(0.0, min(POW_CACHE_MAX_TTL, exp - now - 3.0))
+        except (TypeError, ValueError):
+            pass
+        if ttl > 3.0:
+            _POW_CACHE[target_path] = (header, now + ttl)
+    return header
 
 
 # ---------------------------------------------------------------- ask (SSE)
@@ -416,13 +436,25 @@ def ask(
     parent = thread.get("message_id")
     last_err = ""
     tried_null = False
+    pow_retried = False
     for attempt in range(4):
         if not sid:
             sid = create_session()
             parent = None
             thread["session_id"] = sid   # persist immediately: a cancel mid-answer must not lose the chat
         try:
-            res = _ask_once(prompt, model, sid, parent, timeout, on_progress, ref_file_ids)
+            try:
+                res = _ask_once(prompt, model, sid, parent, timeout, on_progress, ref_file_ids)
+            except _InvalidParent:
+                raise
+            except WebError as exc:
+                msg = str(exc).lower()
+                if BACKOFF_ENABLED and not pow_retried and any(k in msg for k in ("pow", "signature", "proof", "challenge")):
+                    pow_retried = True
+                    _POW_CACHE.clear()
+                    res = _ask_once(prompt, model, sid, parent, timeout, on_progress, ref_file_ids)
+                else:
+                    raise
             meta = res.get("meta") or {}
             merged_sid = meta.get("session_id") or sid
             if merged_sid:

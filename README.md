@@ -1,8 +1,5 @@
 # geepsick agent
 
-> **Download:** the single-file desktop app is [`desktop/geepsick.exe`](desktop/geepsick.exe) (Windows, no Python needed).
-> The Chrome extension that keeps geepsick's sessions fresh lives in [`extension/`](extension/README.md).
-
 A small, dependency-free coding agent for Windows/macOS/Linux (Python 3.10+ and the standard library only).
 Its brain is a model on **perplexity.ai**, driven through your own signed-in session — no API key, no billing.
 Every new session opens a **new chat in your Perplexity account**, so you can watch or continue it on the site.
@@ -266,6 +263,9 @@ agent/
   paths.py         resource dir (sys._MEIPASS when frozen) vs writable HOME (GEEPSICK_HOME / %LOCALAPPDATA%\geepsick)
   webchat.py       web chat server (chat-only public UI, SSE, sessions, --watch supervisor, tunnel)
   pairhub.py       loopback pairing hub for the Chrome extension (127.0.0.1:8791-8799, /ping /pair /sync /status)
+  apiserver.py     optional OpenAI-compatible local API (127.0.0.1:8790, toggle in Settings)
+  features.py      the 22 Settings feature toggles (defaults + normalize, persisted in gui_prefs.json options)
+  checkpoints.py   per-chat file snapshots (before.bin + manifest.json) and rewind restore
   extension/       Chrome MV3 extension "geepsick session sync" (manifest, background.js, popup, icons)
   web/             web chat frontend (index.html, app.css, app.js)
   desktop/         Tauri 2 desktop app (Rust shell + HTML/CSS/JS front-end)
@@ -502,6 +502,11 @@ Any OpenAI Chat Completions client — opencode, kilocode, Cursor, Continue, Aid
 | `GET /v1/models` | Bearer key | current model first, then Perplexity ids, DeepSeek ids, `auto` |
 | `GET /v1/models/<id>` | Bearer key | one model object |
 | `POST /v1/chat/completions` | Bearer key | `stream: true/false`; `messages` any role sequence |
+| `GET /v1/sessions` | Bearer key | chat list (pinned first); needs the **Remote session API** toggle on |
+| `GET /v1/events?since=N` | Bearer key | ring buffer of protocol events after seq `N` |
+| `POST /v1/sessions/<id>/resume` | Bearer key | resume a saved chat as the live one |
+| `POST /v1/sessions/<id>/task` | Bearer key | resume that chat and run `{"task": "..."}` |
+| `POST /v1/tasks` | Bearer key | start a task in the open chat (`{"task": "...", "dir": "...", "auto_yes": false}`) |
 
 ### Client config (opencode / kilocode / generic)
 
@@ -522,3 +527,40 @@ model:   claudefable52   (or deepseek-chat, deepseek-deepthink, auto, …)
   restarts the listener. Port busy → `api.error` surfaced in the modal, nothing crashes.
 - Bound to `127.0.0.1` only; one request at a time (web clients share a single cancel slot); client
   disconnect cancels the upstream call. No tool-calling — pure chat text.
+
+## 14. Power features (all toggleable in Settings)
+
+Every feature below is a switch under **Settings → Features — toggle anything** (22 switches, plus
+Enable all / Disable all, and each one is also a command-palette action). Toggles persist in
+`gui_prefs.json` → `options` and apply live to the open agent:
+
+| toggle | what it does |
+|---|---|
+| Checkpoints & rewind | Snapshot every `write_file`/`edit_file` target into `<HOME>/checkpoints/<chat>/<seq>/before.bin` + `manifest.json`; each assistant answer gets a **↺ Rewind here** button that trims the chat to that point and restores/deletes every file changed after it (newest first, path-escape guarded). Off = no snapshots and rewind is refused. |
+| Diff previews | Capture a `+/-` unified diff for every write/edit, shown under the tool call and stored in the chat record (`diff`). |
+| .geepsickignore guard | Default safety list (`.env`, `*.env`, `*.pem`, `*.key`, lockfiles, `node_modules`, `.git`, `.venv`, …) plus patterns in `<workspace>/.geepsickignore`; modifying a matched path needs confirmation (auto-approve or a confirm dialog) or is refused. |
+| Rate-limit backoff & retries | Retries throttled Perplexity uploads/asks with backoff and caches DeepSeek PoW challenges until just before expiry. |
+| Provider health & auto-fallback | Titlebar dots (click to re-check both sessions live); when a run dies on an auth-style error the other provider is verified and auto-selected. |
+| History sync | Rebuild the open chat's transcript from the provider's own thread history (`POST`-like `sync_history` command). |
+| Chat & message search | Sidebar search across every chat's title, prompts, answers, tool names/previews/results, with snippets, hit focus and optional provider/model/workspace filters. |
+| Export (Markdown / JSON) | Writes the open chat to `<chat workspace>/exports/<chat_id>.md|json`. |
+| Share links | Saves a read-only copy served at `http://127.0.0.1:<preview port>/__share/<token>` and copies the link. |
+| Account profiles | `profiles/<name>.env` cookie sets; save the current sessions, switch accounts without re-pasting (sessions re-verified live; values are never shown). |
+| Live steering | Type in the composer while a task runs; the note is injected at the agent's next step (`USER STEERING`), capped at 8 per task. |
+| File attachments | Dropped/imported files are attached as chips and uploaded to the provider (Perplexity S3 upload or DeepSeek file upload) with the next task. |
+| Session plan panel | Sidebar list of prompts, tool steps (running/ok/error) and touched files for the current chat, persisted across resume. |
+| Remote session API | Enables the `/v1/sessions`, `/v1/tasks`, `/v1/events` routes on the local API. |
+| Browser extension tools | Settings box with pairing status, **Request sync now**, and the last sync result per provider. |
+| Command palette | Ctrl+K launcher for chats, model/provider, pause/stop, export/share/sync, chat org, and every feature toggle. |
+| Message timestamps | Relative times under messages plus date separators (stored `ts` values survive resume). |
+| Icon rail | When the sidebar is collapsed keep a 54 px quick-action rail instead of hiding it. |
+| Retry failed tool calls | One-click ↻ Retry under any failed tool result (re-dispatches the same tool + arguments and records a new checkpoint/diff). |
+| Token usage estimate | Approximate ~tokens counter in the sidebar stats (`chars // 4`, persisted per chat). |
+| Pin / rename / archive chats | Sidebar row actions with pinned-first grouping, an archived section toggle and rename modal (survives resume/save). |
+| Save generated files to workspace | File cards from model-generated artifacts get a **Save to workspace** button that downloads to the workspace root (unique names, never overwrites). |
+
+Chat organisation extras: pause/resume between steps (`paused` event) and Stop (also exits while paused).
+All chat-scoped commands (`rewind`, `export_chat`, `share_chat`, `sync_history`, `checkpoints_list`)
+accept an explicit `chat_id` from the UI, so they always act on the chat on screen — never a
+different, newer file. Checkpoints live in the writable HOME, not the workspace; deleting the chat
+folder or turning the feature off leaves them untouched on disk.

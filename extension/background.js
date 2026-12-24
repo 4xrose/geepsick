@@ -17,6 +17,7 @@ const STORE_DEFAULTS = {
   autoSync: true,
   lastSync: null,     // { at, trigger, results, error }
   lastHash: "",
+  lastRequestSeen: 0, // app-requested sync timestamp already handled (from /status sync_requested)
   sessionState: null, // { perplexity: { found, expiresAt }, deepseek: { found } }
 };
 
@@ -231,22 +232,61 @@ async function syncNow(trigger, force) {
 }
 
 // ------------------------------------------------------------------ triggers
+async function updateBadge(note) {
+  try {
+    let text = "";
+    let color = "#3ecf8e";
+    if (note && note.error) {
+      text = "!";
+      color = "#f26b7d";
+    } else if (note && note.at && Date.now() - note.at < 5 * 60 * 1000) {
+      text = "\u2713";
+      color = "#3ecf8e";
+    }
+    await chrome.action.setBadgeText({ text });
+    if (text) await chrome.action.setBadgeBackgroundColor({ color });
+  } catch {
+    /* badge is best-effort */
+  }
+}
+
+// The in-app "Request sync now" button flips sync_requested on /status; force a push when we see it.
+async function checkSyncRequest() {
+  const st = await loadState();
+  if (!st.token) return;
+  const port = st.port || (await discoverPort());
+  if (!port) return;
+  const res = await authFetch(port, "/status", st.token);
+  if (!res || !res.ok) return;
+  const j = await res.json().catch(() => null);
+  const reqAt = Number((j && j.sync_requested) || 0);
+  if (reqAt && reqAt > Number(st.lastRequestSeen || 0)) {
+    await patchState({ lastRequestSeen: reqAt });
+    const note = await syncNow("app-request", true);
+    await updateBadge(note);
+  }
+}
+
 function setupAlarm() {
   chrome.alarms.create(ALARM, { periodInMinutes: 1, delayInMinutes: 0.5 });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   setupAlarm();
-  syncNow("install", false);
+  syncNow("install", false).then(updateBadge);
 });
 
 chrome.runtime.onStartup.addListener(() => {
   setupAlarm();
-  syncNow("startup", false);
+  syncNow("startup", false).then(updateBadge);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === ALARM) syncNow("alarm", false);
+  if (alarm.name === ALARM) {
+    checkSyncRequest()
+      .then(() => syncNow("alarm", false))
+      .then(updateBadge);
+  }
 });
 
 chrome.cookies.onChanged.addListener((info) => {
@@ -270,7 +310,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   if (msg.type === "sync-now") {
-    syncNow("manual", true).then((note) => sendResponse({ ok: true, lastSync: note }));
+    syncNow("manual", true).then((note) => {
+      updateBadge(note);
+      sendResponse({ ok: true, lastSync: note });
+    });
     return true;
   }
   if (msg.type === "set-auto") {
@@ -290,3 +333,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 setupAlarm();
+loadState().then((st) => updateBadge(st.lastSync));

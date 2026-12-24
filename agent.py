@@ -32,7 +32,9 @@ sys.path.insert(0, str(HERE))
 
 from paths import HOME  # noqa: E402  (writable state dir; == HERE unless frozen)
 
+import checkpoints  # noqa: E402
 import dweb  # noqa: E402
+import features as feat  # noqa: E402
 import llm  # noqa: E402
 import pweb  # noqa: E402
 import tools as tb  # noqa: E402
@@ -277,10 +279,14 @@ class WebBrain:
         self.thread = dict(thread) if thread else None
         self.has_history = bool(thread)
         self.on_switch = None   # optional callback(old_model, new_model, reason) for fallbacks
+        self.next_attachments: dict[str, Any] | None = None   # one-shot uploads for the next send
+        self.last_files: list[dict[str, Any]] = []            # generated files from the last reply
 
     def new_chat(self) -> None:
         self.thread = None
         self.has_history = False
+        self.next_attachments = None
+        self.last_files = []
 
     def model_chain(self) -> list[str]:
         chain = [self.model]
@@ -289,24 +295,44 @@ class WebBrain:
                 chain.append(str(m))
         return chain
 
+    @staticmethod
+    def _is_rate_limit(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return ("429" in msg) or ("rate limit" in msg) or ("rate-limit" in msg) or ("too many requests" in msg)
+
     def send(self, text: str | None, on_progress=None) -> tuple[str, list[dict[str, Any]]]:
         if text is None:
             text = "Continue."
         chain = self.model_chain()
         last_err: Exception | None = None
+        backoff = feat.enabled(self.cfg, "backoff", True)
         for idx, model in enumerate(chain):
-            try:
-                res = pweb.ask(
-                    text, model=model, thread=self.thread,
-                    timeout=int(self.cfg.get("web_timeout") or 240), on_progress=on_progress,
-                )
-            except pweb.Cancelled:
-                raise
-            except pweb.WebError as exc:
-                last_err = exc
+            att = self.next_attachments or {}
+            tries = 3 if backoff else 1
+            res: dict[str, Any] | None = None
+            for attempt in range(tries):
+                try:
+                    res = pweb.ask(
+                        text, model=model, thread=self.thread,
+                        timeout=int(self.cfg.get("web_timeout") or 240), on_progress=on_progress,
+                        attachments=att.get("attachments") or None,
+                        file_attachments=att.get("file_attachments") or None,
+                    )
+                    break
+                except pweb.Cancelled:
+                    raise
+                except pweb.WebError as exc:
+                    last_err = exc
+                    if self._is_rate_limit(exc) and attempt + 1 < tries:
+                        time.sleep(min(12, 2 * (attempt + 1)))
+                        continue
+                    break
+            if res is None:
                 if idx + 1 < len(chain):
                     continue
-                raise
+                self.next_attachments = None
+                raise last_err or pweb.WebError("request failed")
+            self.next_attachments = None
             old = self.model
             if idx > 0 and model != old:
                 self.model = model
@@ -320,6 +346,7 @@ class WebBrain:
             meta = {k: v for k, v in (res.get("meta") or {}).items() if v not in (None, "")}
             self.thread = {**prev, **meta}
             self.has_history = True
+            self.last_files = [f for f in (res.get("files") or []) if isinstance(f, dict)]
             return res.get("text") or "", []
         raise last_err or pweb.WebError("no model available in the fallback chain")
 
@@ -344,10 +371,14 @@ class DSBrain:
         self.thread = dict(thread) if thread else None
         self.has_history = bool(thread)
         self.on_switch = None
+        self.next_ref_file_ids: list[str] | None = None
+        self.last_files: list[dict[str, Any]] = []
 
     def new_chat(self) -> None:
         self.thread = None
         self.has_history = False
+        self.next_ref_file_ids = None
+        self.last_files = []
 
     def chat_url(self) -> str:
         return ""
@@ -361,19 +392,24 @@ class DSBrain:
             text = "Continue."
         if self.thread is None:
             self.thread = {}   # dweb.ask writes the DeepSeek session id into this dict in place
+        ref_ids = self.next_ref_file_ids
         try:
             res = dweb.ask(
                 text, model=self.model, thread=self.thread,
                 timeout=int(self.cfg.get("web_timeout") or 240), on_progress=on_progress,
+                ref_file_ids=ref_ids,
             )
         except Exception:
             if self.thread.get("session_id"):
                 self.has_history = True   # session exists on DeepSeek: keep using it on the next message
             raise
+        finally:
+            self.next_ref_file_ids = None
         prev = self.thread or {}
         meta = {k: v for k, v in (res.get("meta") or {}).items() if v not in (None, "")}
         self.thread = {**prev, **meta}
         self.has_history = bool(self.thread)
+        self.last_files = []
         if res.get("thinking"):
             self._emit_thinking(res.get("thinking") or "")
         return res.get("text") or "", []
@@ -572,6 +608,8 @@ class Agent:
         web_brain = bool(getattr(brain, "is_web", False))
         backend_web = web_brain
         self.cfg = cfg
+        self.features = feat.normalize(cfg.get("features"))
+        cfg["features"] = self.features
         self.on_event = on_event      # optional callback(kind, payload) for a GUI; None = CLI printing
         self.confirm_hook = confirm   # optional callback(command) -> bool for a GUI confirm dialog
         self.include_plan = include_plan
@@ -583,6 +621,8 @@ class Agent:
             confirm=self._confirm,
             api_key=None,  # web mode: the chat itself searches the web
             search_url=None,
+            guard_ignore=bool(self.features.get("ignore", True)),
+            capture_diff=bool(self.features.get("diffs", True)),
         )
         self.auto_yes = auto_yes
         self.brain = brain
@@ -590,7 +630,7 @@ class Agent:
             brain.on_switch = self._on_model_switch
         if isinstance(brain, DSBrain):
             brain._on_thinking = self._on_thinking
-        self.usage = {"model_calls": 0, "tool_calls": 0}
+        self.usage = {"model_calls": 0, "tool_calls": 0, "tokens": 0}
         SESSIONS_DIR.mkdir(exist_ok=True)
         self.log_path = SESSIONS_DIR / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl")
 
@@ -620,6 +660,16 @@ class Agent:
         self.chat_path = self.chats_dir / f"{self.chat_id}.json"
         self.task_title = task_title
         self.transcript: list[dict[str, Any]] = []   # user / assistant / tool / note turns shown in the UI
+        self.cp: checkpoints.Checkpointer | None = (
+            checkpoints.Checkpointer(self.chat_id) if self.features.get("checkpoints", True) else None
+        )
+        self.pending_steer: list[str] = []
+        self.paused = False
+        self.cancel_requested = False
+        self.last_failed: dict[str, Any] | None = None
+        self.attachments: list[str] = []
+        self._attachment_note = ""
+        self._steer_count = 0
 
     def _brief_blocks(self) -> str:
         # New chats start from scratch: nothing about the user or other projects is injected.
@@ -714,7 +764,22 @@ class Agent:
             "thread": thread_public,
             "url": url,
             "messages": self.transcript[-400:],
+            "tokens": int(self.usage.get("tokens") or 0),
         }
+        try:
+            prev = json.loads(self.chat_path.read_text(encoding="utf-8")) if self.chat_path.is_file() else {}
+        except (OSError, ValueError):
+            prev = {}
+        if isinstance(prev, dict):
+            for k in ("pinned", "archived"):
+                if prev.get(k):
+                    rec[k] = prev[k]
+            if prev.get("renamed") and prev.get("title"):
+                self.task_title = str(prev["title"])
+                rec["title"] = prev["title"]
+                rec["renamed"] = True
+        if self.cp is not None:
+            self.cp.chat_id = self.chat_id
         try:
             self.chat_path.write_text(json.dumps(rec, indent=1, ensure_ascii=False), encoding="utf-8")
         except OSError:
@@ -722,10 +787,69 @@ class Agent:
 
     def _record_message(self, entry: dict[str, Any]) -> None:
         """Append one user-facing turn to the transcript and persist the chat record."""
+        if not entry.get("ts"):
+            entry["ts"] = datetime.now().isoformat(timespec="seconds")
         self.transcript.append(entry)
         if len(self.transcript) > 400:
             self.transcript = self.transcript[-400:]
+        try:
+            chars = sum(len(v) for v in entry.values() if isinstance(v, str))
+            self.usage["tokens"] = int(self.usage.get("tokens") or 0) + chars // 4
+        except Exception:  # noqa: BLE001
+            pass
         self.save_chat()
+
+    # -------------------------------------------------------------- steering / uploads
+    def _drain_steer(self) -> str:
+        notes = [str(x).strip() for x in (self.pending_steer or []) if str(x).strip()]
+        self.pending_steer.clear()
+        if not notes:
+            return ""
+        self._steer_count += 1
+        self._log("steer", {"notes": notes})
+        self._emit("steer_applied", {"text": short(" | ".join(notes), 200)})
+        return (
+            "\n\nUSER STEERING - the user typed this while you were working; fold it into the task before finishing:\n"
+            + "\n".join("- " + n for n in notes)
+        )
+
+    def _attach_uploads(self) -> None:
+        paths = [str(p) for p in (self.attachments or []) if str(p).strip()]
+        self.attachments = []
+        if not paths or not self.features.get("attachments", True):
+            return
+        prov = str(getattr(self.brain, "provider", "") or "")
+        names: list[str] = []
+        try:
+            if prov == "deepseek":
+                ids: list[str] = []
+                for p in paths:
+                    up = dweb.upload_file(p)
+                    if isinstance(up, dict) and up.get("id"):
+                        ids.append(str(up["id"]))
+                    names.append(Path(p).name)
+                if ids:
+                    self.brain.next_ref_file_ids = ids
+            else:
+                img: list[str] = []
+                files: list[dict[str, Any]] = []
+                for p in paths:
+                    up = pweb.upload_file(p)
+                    if not isinstance(up, dict) or not up.get("url"):
+                        continue
+                    if up.get("is_image"):
+                        img.append(str(up["url"]))
+                    files.append({"url": str(up["url"]), "filename": str(up.get("name") or Path(p).name)})
+                    names.append(str(up.get("name") or Path(p).name))
+                if files:
+                    self.brain.next_attachments = {"attachments": img, "file_attachments": files}
+        except Exception as exc:  # noqa: BLE001
+            self._record_message({"role": "note", "kind": "error", "text": f"Attachment upload failed: {exc}"})
+            self._emit("error", {"message": f"attachment upload failed: {exc}"})
+            return
+        if names:
+            self._attachment_note = "Attached files (already uploaded to this chat): " + ", ".join(names)
+            self._emit("attachments_uploaded", {"names": names, "provider": prov})
 
     def _live_progress(self):
         state = {"last": 0.0, "shown": 0}
@@ -773,11 +897,21 @@ class Agent:
     def run(self, task: str) -> str | None:
         web = bool(getattr(self.brain, "is_web", False))
         if web and not self.brain.has_history:
-            message = self._first_message(task)
+            self._attach_uploads()
+            first_task = task + (("\n\n" + self._attachment_note) if self._attachment_note else "")
+            self._attachment_note = ""
+            message = self._first_message(first_task)
         else:
+            if web and self.attachments:
+                # continuing thread: uploads still go with this message
+                self._attach_uploads()
+                if self._attachment_note:
+                    task = task + "\n\n" + self._attachment_note
+                    self._attachment_note = ""
             message = task
         self._log("user", {"content": message if len(message) < 4000 else message[:4000]})
         self._record_message({"role": "user", "text": task})
+        self._steer_count = 0
         max_steps = int(self.cfg["max_steps"])
         max_parse = int(self.cfg.get("max_parse_retries") or 3)
         enforce = bool(self.cfg.get("enforce_tools", True)) and web
@@ -788,6 +922,13 @@ class Agent:
         empty_retries = 0
 
         for step in range(1, max_steps + 1):
+            while self.paused and not self.cancel_requested:
+                time.sleep(0.2)
+            if self.cancel_requested:
+                self._log("cancelled", {})
+                self.save_chat()
+                self._emit("cancelled", {})
+                return None
             progress = self._progress_cb() if web else None
             try:
                 text, native = self.brain.send(message, on_progress=progress)
@@ -872,9 +1013,23 @@ class Agent:
                     self._log("nudge", {"text": "", "n": "empty-retry"})
                     message = "Your previous reply was empty. Please send a complete answer to my last message."
                     continue
+                steer_now = self._drain_steer()
+                if steer_now and self._steer_count < 8:
+                    message = steer_now.strip() + "\n\nNow continue and finish the task with this steering included."
+                    continue
                 final = text if text.strip() else "(empty reply)"
-                self._record_message({"role": "assistant", "text": final})
-                self._emit("final", {"text": final})
+                files: list[dict[str, Any]] = []
+                if web:
+                    try:
+                        files = [f for f in (getattr(self.brain, "last_files", None) or []) if isinstance(f, dict)][:12]
+                        self.brain.last_files = []
+                    except Exception:  # noqa: BLE001
+                        files = []
+                aentry: dict[str, Any] = {"role": "assistant", "text": final}
+                if files:
+                    aentry["files"] = files
+                self._record_message(aentry)
+                self._emit("final", {"text": final, "files": files})
                 return final
 
             results: list[dict[str, Any]] = []
@@ -884,26 +1039,41 @@ class Agent:
                 self.usage["tool_calls"] += 1
                 tools_in_run += 1
                 preview = short(json.dumps(args, ensure_ascii=False), 140)
+                cp_seq: int | None = None
+                if self.cp is not None and name in ("write_file", "edit_file"):
+                    cp_seq = self.cp.capture(self.ws, name, args)
                 self._out(f"[{step}] {name}({preview})")
-                self._emit("tool_start", {"step": step, "name": name, "args": args, "preview": preview})
+                self._emit("tool_start", {"step": step, "name": name, "args": args, "preview": preview, "cp": cp_seq})
                 result = tb.dispatch(self.ws, name, args)
                 is_err = result.startswith("ERROR:")
+                diff = "" if is_err else str(getattr(self.ws, "last_diff", "") or "")
+                self.last_failed = {"name": name, "arguments": args, "step": step} if is_err else None
                 if is_err:
                     self._out("      " + short(result, 200))
                 elif name in ("write_file", "edit_file"):
                     self._out("      " + short(result, 160))
-                self._emit("tool_result", {"step": step, "name": name, "result": result, "error": is_err})
+                ev_payload: dict[str, Any] = {"step": step, "name": name, "result": result, "error": is_err, "cp": cp_seq}
+                if diff:
+                    ev_payload["diff"] = diff[:9000]
+                    ev_payload["path"] = str(args.get("path") or "")
+                self._emit("tool_result", ev_payload)
                 if not is_err and name in ("write_file", "edit_file", "write_plan"):
                     self._emit("files_changed", {"name": name})
                 results.append({"id": call.get("id") or f"call_{step}", "name": name, "content": result})
                 self._log("tool", {"name": name, "arguments": args, "result": result[:4000]})
-                self._record_message({
+                t_entry: dict[str, Any] = {
                     "role": "tool",
                     "name": name,
                     "preview": preview,
                     "result": short(result, 4000),
                     "error": is_err,
-                })
+                }
+                if cp_seq is not None:
+                    t_entry["cp"] = int(cp_seq)
+                if diff:
+                    t_entry["diff"] = diff[:6000]
+                    t_entry["path"] = str(args.get("path") or "")
+                self._record_message(t_entry)
 
             if self.stop_after_tool and any(
                 r["name"] == self.stop_after_tool and not str(r["content"]).startswith("ERROR:") for r in results
@@ -913,7 +1083,11 @@ class Agent:
             if self.brain.uses_native_tools:
                 message = self.brain.add_tool_results(results) or None
             else:
-                message = self.brain.add_tool_results(results) + "\n\nEmit your next `tool` block, or your final answer if the task is done."
+                message = (
+                    self.brain.add_tool_results(results)
+                    + "\n\nEmit your next `tool` block, or your final answer if the task is done."
+                    + self._drain_steer()
+                )
 
         msg = f"[stopped] step cap reached ({max_steps} steps)."
         self._record_message({"role": "note", "text": msg})

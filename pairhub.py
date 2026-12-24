@@ -182,6 +182,7 @@ class PairHub(http.server.ThreadingHTTPServer):
         self.paired = paired
         self.apply_cb = apply_cb
         self.last_sync: dict[str, Any] | None = None
+        self.sync_requested = 0.0
         self._lock = threading.Lock()
 
     def mark_paired(self) -> None:
@@ -195,6 +196,11 @@ class PairHub(http.server.ThreadingHTTPServer):
         with self._lock:
             self.last_sync = snap
 
+    def request_sync(self) -> None:
+        """Ask the extension to push fresh sessions on its next poll."""
+        with self._lock:
+            self.sync_requested = time.time()
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -203,6 +209,7 @@ class PairHub(http.server.ThreadingHTTPServer):
                 "port": self.server_address[1],
                 "paired": self.paired,
                 "last_sync": self.last_sync,
+                "sync_requested": self.sync_requested,
             }
 
 

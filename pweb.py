@@ -37,6 +37,7 @@ API_VERSION = "2.18"
 # --- cancellation support (the GUI's Stop button) --------------------------
 _ACTIVE_PROC: subprocess.Popen | None = None
 _CANCEL_REQUESTED = False
+BACKOFF_ENABLED = True   # retry rate-limited requests with backoff (bridge toggles via Settings)
 
 
 def cancel_active() -> bool:
@@ -323,6 +324,7 @@ def upload_file(path: str | "os.PathLike[str]", filename: str | None = None,
     Returns {"url", "file_uuid", "name", "size", "content_type", "is_image"}.
     """
     import mimetypes
+    import time as _time
 
     p = Path(path)
     if not p.is_file():
@@ -333,10 +335,16 @@ def upload_file(path: str | "os.PathLike[str]", filename: str | None = None,
     name = filename or p.name
     ctype = content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
     is_image = ctype.startswith("image/")
-    resp = _json_request("POST", "/rest/uploads/create_upload_url", {
-        "filename": name, "content_type": ctype, "source": source, "file_size": size,
-        "force_image": bool(is_image), "skip_parsing": False,
-    })
+    resp: dict[str, Any] | None = None
+    for attempt in range(3):
+        resp = _json_request("POST", "/rest/uploads/create_upload_url", {
+            "filename": name, "content_type": ctype, "source": source, "file_size": size,
+            "force_image": bool(is_image), "skip_parsing": False,
+        })
+        if isinstance(resp, dict) and resp.get("rate_limited") and BACKOFF_ENABLED and attempt < 2:
+            _time.sleep(2 * (attempt + 1))
+            continue
+        break
     if not isinstance(resp, dict) or resp.get("rate_limited"):
         raise WebError("Perplexity is rate-limiting uploads right now. Wait a minute and try again (or use DeepSeek).")
     if resp.get("error"):
