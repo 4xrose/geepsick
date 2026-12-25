@@ -718,6 +718,8 @@
   async function stop() {
     if (!state.busy) return;
     try { await fetch("/api/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch (_) {}
+    // drop the local stream right away; the server has already killed the upstream request
+    try { if (state.abort) state.abort.abort(); } catch (_) {}
   }
 
   /* ---------------------------------------------------------- wiring */

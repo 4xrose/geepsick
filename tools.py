@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -236,6 +237,7 @@ class Workspace:
         search_url: str | None = None,
         guard_ignore: bool = False,
         capture_diff: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ):
         self.root = Path(root).resolve()
         if not self.root.is_dir():
@@ -247,6 +249,7 @@ class Workspace:
         self.search_url = search_url
         self.guard_ignore = bool(guard_ignore)
         self.capture_diff = bool(capture_diff)
+        self.cancel_check = cancel_check or (lambda: False)
         self.last_diff = ""
 
     # ---------------------------------------------------------------- paths
@@ -511,6 +514,25 @@ class Workspace:
             return f"no matches for {pattern!r}"
         return self._cut("\n".join(matches))
 
+    def _kill_tree(self, proc: subprocess.Popen) -> None:
+        """Stop a shell and everything it spawned (powershell starts child processes)."""
+        try:
+            if proc.poll() is not None:
+                return
+        except OSError:
+            return
+        if os.name == "nt":
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
     def run_shell(self, command: str, timeout: int | None = None) -> str:
         if not isinstance(command, str) or not command.strip():
             raise ToolError("command must be a non-empty string")
@@ -530,8 +552,10 @@ class Workspace:
             argv = [exe, "-NoProfile", "-Command", command]
         else:
             argv = ["/bin/sh", "-c", command]
+        if self.cancel_check():
+            raise ToolError("cancelled by user")
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 argv,
                 cwd=str(self.root),
                 stdin=subprocess.DEVNULL,
@@ -540,14 +564,34 @@ class Workspace:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=secs,
             )
-        except subprocess.TimeoutExpired as exc:
-            out = exc.stdout if isinstance(exc.stdout, str) else ""
-            out += exc.stderr if isinstance(exc.stderr, str) else ""
-            return self._cut(f"command timed out after {secs}s\n{out}".rstrip())
         except OSError as exc:
             raise ToolError(f"could not start shell: {exc}")
+        deadline = time.monotonic() + secs
+        stdout = stderr = ""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._kill_tree(proc)
+                try:
+                    stdout, stderr = proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                out = (stdout or "")
+                out += (stderr or "")
+                return self._cut(f"command timed out after {secs}s\n{out}".rstrip())
+            if self.cancel_check():
+                self._kill_tree(proc)
+                try:
+                    proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise ToolError("cancelled by user")
+            try:
+                stdout, stderr = proc.communicate(timeout=min(0.25, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
         stdout = (proc.stdout or "").rstrip()
         stderr = (proc.stderr or "").rstrip()
         parts: list[str] = []

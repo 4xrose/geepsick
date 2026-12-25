@@ -127,6 +127,10 @@ What's in it:
 - **Task / Build modes** — a segmented toggle in the composer:
   - **Task** = the classic one-shot agent loop.
   - **Build** = the harness: plan → approve → milestones → verify → second-model review (see below).
+  - Both modes are **intent-routed**: after the agent has done work, a question like “how do i use it” is answered
+    in plain text from the project context (no tool calls), while an action like “add a dark mode toggle” runs
+    tools. Routing is shared by `intent.py` (fast deterministic heuristics, with a one-word model router only
+    for genuinely ambiguous messages) and works for Build follow-ups and Task follow-ups.
   - Slash shortcuts in the composer: `/build <request>`, `/task <request>`, `/continue`.
 - **Build panel** — when a build runs, a pill shows `Build n/N` progress; the transcript shows a plan card
   (title, spec, milestone checklist with live status, **Reject / Approve & build** buttons). After approval
@@ -165,6 +169,8 @@ One prompt can't reliably produce a production-grade app, so **Build** turns it 
    project and writes `.geepsick/review.md` (issues list or `NO ISSUES`). If it lists real issues, a fix milestone
    is appended and built.
 5. **Done** — status, toast, chime, taskbar flash; `build.jsonl` logs every phase.
+6. **Follow-ups on a finished/planned project** — routed per message: questions go to an ANSWER turn (fresh chat,
+   project snapshot + recent Q&A context, no tools), change requests go to an ADJUST turn (tools, checkpointed).
 
 Build mode lives in the desktop app (`bridge.py` command `run` with `mode: "build"` / `"continue_build"`;
 `approve_plan`). The CLI (`agent.py`) is Task mode; the files in `.geepsick/` are plain markdown/JSON you can read
@@ -177,7 +183,12 @@ or edit by hand.
 - Bridge starts a localhost preview server bound to 127.0.0.1 on a random port (no external exposure) with
   `Cache-Control: no-store` so the preview always shows fresh files.
 - Build milestones are resumable: kill the app mid-build, reopen, press **Continue build**.
-- Cancel (Stop) works during planning, while a milestone runs, and during review.
+- **Stop** is real and immediate everywhere: Task mode (between steps, mid-stream, during uploads and shell
+  commands — on Windows the whole process tree is killed), Build mode (planning, approval wait, milestones,
+  review), pending confirm dialogs, and the web client (POST `/api/stop` + aborted fetch). Pending approval and
+  confirm modals close when you stop. Ctrl+. is the Stop shortcut; the button reads “Stop” → “Stopping…”.
+- **Pause / Resume** works in both modes (between steps in Task mode, between milestones in Build mode) and
+  **Steer** injects a live note into the running Task or Build agent.
 
 ### Tkinter fallback
 
@@ -187,12 +198,13 @@ is the one to use. `bridge.py` speaks JSON lines on stdin/stdout: the Rust side 
 ### Stability
 
 - The UI never blocks: every model/tool call runs in a worker thread; events cross threads through a queue /
-  Tauri events. Stop kills the `curl` stream (`pweb.cancel_active()` → `pweb.Cancelled`), which ends the task
-  as "Stopped." instead of an error.
+  Tauri events. Stop sets a sticky cancel flag (`cancel_active()` → `Cancelled`) and kills the active `curl`
+  stream or shell process, so a task ends quietly as “Stopped.” instead of an error, and a new run starts clean.
 - All bridge errors are caught and shown as toasts, never crash the window.
 - If the model answers in plain prose without calling any tool (the "I can't reach your folder, here is the
   code" failure), the agent **nudges** it up to `max_nudges` times with a strict reminder and only accepts a
-  no-tool reply as the final answer after that.
+  no-tool reply as the final answer after that. Nudging is skipped for messages routed as questions (`intent.py`)
+  so short answers with a code snippet stay plain text; large code dumps still nudge only on action requests.
 
 ## 4. Models (the chooser)
 
@@ -226,9 +238,10 @@ Tool protocol rules:
 
 Safety nets:
 
-- **Nudge** — if the model's first answer of a task has no tool block and looks like prose ("here is the
-  code…", "I can't reach…", >320 chars), the agent replies with a strict "STOP - you replied without a tool
-  block… reply with ONLY one tool block" message and lets it retry (`enforce_tools`, `max_nudges`).
+- **Nudge** — if the model's first answer on an action request has no tool block and looks like prose ("here is
+  the code…", "I can't reach…", or a large fenced code dump), the agent replies with a strict "STOP - you replied
+  without a tool block… reply with ONLY one tool block" message and lets it retry (`enforce_tools`,
+  `max_nudges`). Questions never nudge.
 - **Malformed blocks** — if a tool block is invalid JSON the model is told the error and retries
   (`max_parse_retries`).
 

@@ -63,6 +63,45 @@ def cancel_active() -> bool:
     return False
 
 
+def clear_cancel() -> None:
+    """Arm the next request (called once at the start of every job, never mid-request)."""
+    global _CANCEL_REQUESTED
+    _CANCEL_REQUESTED = False
+
+
+def _run_proc(args: list[str], timeout: int) -> tuple[int, bytes, bytes]:
+    """Run curl with the Stop button wired in: cancel kills the child within 250 ms."""
+    global _ACTIVE_PROC
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
+    proc = subprocess.Popen([_curl()] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    _ACTIVE_PROC = proc
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if _CANCEL_REQUESTED:
+                    proc.kill()
+                    proc.communicate()
+                    raise Cancelled("cancelled by user")
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    proc.communicate()
+                    raise WebError(f"request timed out after {timeout}s")
+    finally:
+        _ACTIVE_PROC = None
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
+    return proc.returncode, out, err
+
+
 # ---------------------------------------------------------------- models
 def resolve_model(spec: str) -> str:
     spec = (spec or "").strip()
@@ -250,18 +289,18 @@ def upload_file(path: str | "os.PathLike[str]", filename: str | None = None) -> 
         raise WebError(f"file not found: {p}")
     header = pow_header('/api/v0/file/upload_file')
     form = f"file=@{p}" if not filename or filename == p.name else f"file=@{p};filename={filename}"
-    proc = subprocess.run(
-        [_curl(), "-s", "-S", "--max-time", "120", "-A", UA, "-X", "POST",
+    _rc, out, err = _run_proc(
+        ["-s", "-S", "--max-time", "120", "-A", UA, "-X", "POST",
          "-H", "Authorization: Bearer " + token(), "-H", "Origin: " + BASE, "-H", "Referer: " + BASE + "/",
          "-H", "Accept: application/json", "-H", "X-DS-PoW-Response: " + header,
          "-F", form, BASE + "/api/v0/file/upload_file"],
-        capture_output=True, timeout=140,
+        140,
     )
-    text = proc.stdout.decode("utf-8", "replace")
+    text = out.decode("utf-8", "replace")
     try:
         resp = json.loads(text)
     except ValueError:
-        raise WebError("DeepSeek upload failed: " + (text or proc.stderr.decode("utf-8", "replace"))[:200])
+        raise WebError("DeepSeek upload failed: " + (text or err.decode("utf-8", "replace"))[:200])
     bd = _unwrap(resp, "upload")
     fid = str(bd.get("id") or "")
     if not fid:
@@ -294,6 +333,8 @@ def wait_file_ready(file_id: str, timeout: int = 45) -> dict[str, Any]:
     end = time.time() + timeout
     last: dict[str, Any] = {}
     while time.time() < end:
+        if _CANCEL_REQUESTED:
+            raise Cancelled("cancelled by user")
         for f in fetch_files([file_id]):
             if str(f.get("id")) != str(file_id):
                 continue
@@ -430,6 +471,8 @@ def ask(
     then the same session is retried with no parent; only a session that stays rejected
     opens a fresh DeepSeek chat.
     """
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
     if thread is None:
         thread = {}
     sid = str(thread.get("session_id") or "")
@@ -494,7 +537,8 @@ def _ask_once(
     ref_file_ids: list[str] | None,
 ) -> dict[str, Any]:
     global _ACTIVE_PROC, _CANCEL_REQUESTED
-    _CANCEL_REQUESTED = False
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
     info = model_info(model)
 
     header = pow_header(COMPLETION_PATH)
@@ -525,6 +569,11 @@ def _ask_once(
         args.append(BASE + COMPLETION_PATH)
         proc = subprocess.Popen([_curl()] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         _ACTIVE_PROC = proc
+        if _CANCEL_REQUESTED:
+            try:
+                proc.kill()
+            except OSError:
+                pass
         events = 0
         last_cb = 0.0
         last_len = 0
@@ -565,6 +614,8 @@ def _ask_once(
         try:
             assert proc.stdout is not None
             for raw_line in proc.stdout:
+                if _CANCEL_REQUESTED:
+                    break
                 line = raw_line.decode("utf-8", "replace").strip()
                 if not line:
                     continue

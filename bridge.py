@@ -64,6 +64,7 @@ import build as build_mod  # noqa: E402
 import checkpoints  # noqa: E402
 import dweb  # noqa: E402
 import features as feat  # noqa: E402
+import intent as intent_mod  # noqa: E402
 import pairhub  # noqa: E402
 import pweb  # noqa: E402
 import tools as tb  # noqa: E402
@@ -523,6 +524,8 @@ class Bridge:
         self.fallback_models = [str(m) for m in fallback if m]
         self.cfg["fallback_models"] = list(self.fallback_models)
         self.agent: agent_mod.Agent | None = None
+        self.build_session: Any = None
+        self._run_seq = 0
         self.busy = False
         self.cancel_requested = False
         self.preview_errors: list[str] = []
@@ -998,9 +1001,17 @@ class Bridge:
         with self._confirm_lock:
             self._confirms[cid] = (ev, box)
         self.agent_event("confirm", {"id": cid, "command": command})
-        ev.wait(900)
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline:
+            if ev.wait(0.25):
+                break
+            if self.cancel_requested:
+                break
         with self._confirm_lock:
             self._confirms.pop(cid, None)
+        self.agent_event("confirm_closed", {"id": cid})
+        if self.cancel_requested:
+            return False
         return bool(box.get("ok"))
 
     def _request_approval(self, state: dict[str, Any]) -> bool:
@@ -1707,6 +1718,13 @@ class Bridge:
         self.send(ev="toast", kind="ok", message=f"Synced {len(msgs)} message(s) from {prov} history")
 
     # ------------------------------------------------------------ steer / pause / retry
+    def _active_agent(self) -> agent_mod.Agent | None:
+        """The agent that owns the running job (build sessions keep their own)."""
+        b = self.build_session
+        if b is not None and getattr(b, "agent", None) is not None:
+            return b.agent
+        return self.agent
+
     def cmd_steer(self, msg: dict[str, Any]) -> None:
         if not self._feature("steer"):
             self.send(ev="toast", kind="warn", message="Steering is turned off in Settings.")
@@ -1714,16 +1732,21 @@ class Bridge:
         text = str(msg.get("text") or "").strip()
         if not text:
             return
-        if not self.busy or self.agent is None:
+        target = self._active_agent()
+        if not self.busy or target is None:
             self.send(ev="toast", kind="warn", message="Nothing is running — send it as a normal task.")
             return
-        self.agent.pending_steer.append(text)
+        target.pending_steer.append(text)
         self.send(ev="steer_queued", text=text)
 
     def cmd_pause(self, msg: dict[str, Any]) -> None:
-        paused = bool(msg.get("paused"))
+        paused = bool(msg.get("paused")) and self.busy
+        if self.build_session is not None:
+            self.build_session.paused = paused
+            self.send(ev="paused", paused=paused)
+            return
         if self.agent is not None:
-            self.agent.paused = paused and self.busy
+            self.agent.paused = paused
         self.send(ev="paused", paused=bool(self.agent.paused) if self.agent is not None else False)
 
     def cmd_retry_tool(self, msg: dict[str, Any]) -> None:
@@ -2037,11 +2060,16 @@ class Bridge:
         return err(404, f"unknown route: {path}", "not_found_error")
 
     def _start_worker(self, fn) -> None:
+        self._run_seq = int(getattr(self, "_run_seq", 0)) + 1
+        seq = self._run_seq
+
         def wrap() -> None:
             try:
                 fn()
             finally:
-                self.busy = False
+                # a new run may already own the bridge (build_done frees busy before the thread exits)
+                if self._run_seq == seq:
+                    self.busy = False
         threading.Thread(target=wrap, daemon=True).start()
 
     def cmd_run(self, msg: dict[str, Any]) -> None:
@@ -2077,18 +2105,40 @@ class Bridge:
             return
         self.save_prefs()
         self.cancel_requested = False
+        try:
+            pweb.clear_cancel()
+            dweb.clear_cancel()
+        except Exception:  # noqa: BLE001
+            pass
         self.busy = True
+
+        def build_emit(kind: str, payload: dict[str, Any]) -> None:
+            # free the bridge before the UI hears build_done, or an instant re-run races the worker
+            if kind == "build_done":
+                self.busy = False
+            self.build_event(kind, payload)
 
         if mode == "build":
             self.send(ev="run_started", mode="build", info={"model": self.model, "url": "", "usage": {}},
                       dir=str(workspace), model=self.model)
             session = build_mod.BuildSession(
                 self.cfg, workspace, self.model, self.auto_yes,
-                emit=self.build_event, event_cb=self.agent_event, confirm=self._confirm_from_ui,
+                emit=build_emit, event_cb=self.agent_event, confirm=self._confirm_from_ui,
                 request_approval=self._request_approval, get_preview_errors=lambda: list(self.preview_errors),
                 cancel_check=lambda: self.cancel_requested,
+                pause_check=lambda: bool(self.build_session is not None and self.build_session.paused),
+                provider=self.provider,
             )
-            self._start_worker(lambda: session.run(task))
+            self.build_session = session
+
+            def run_build() -> None:
+                try:
+                    session.run(task)
+                finally:
+                    if self.build_session is session:
+                        self.build_session = None
+
+            self._start_worker(run_build)
             return
 
         if mode == "continue_build":
@@ -2096,11 +2146,22 @@ class Bridge:
                       dir=str(workspace), model=self.model)
             session = build_mod.BuildSession(
                 self.cfg, workspace, self.model, self.auto_yes,
-                emit=self.build_event, event_cb=self.agent_event, confirm=self._confirm_from_ui,
+                emit=build_emit, event_cb=self.agent_event, confirm=self._confirm_from_ui,
                 request_approval=self._request_approval, get_preview_errors=lambda: list(self.preview_errors),
                 cancel_check=lambda: self.cancel_requested,
+                pause_check=lambda: bool(self.build_session is not None and self.build_session.paused),
+                provider=self.provider,
             )
-            self._start_worker(lambda: session.run(None))
+            self.build_session = session
+
+            def run_continue() -> None:
+                try:
+                    session.run(None)
+                finally:
+                    if self.build_session is session:
+                        self.build_session = None
+
+            self._start_worker(run_continue)
             return
 
         try:
@@ -2114,6 +2175,18 @@ class Bridge:
         agent.paused = False
         agent.cancel_requested = False
         agent.pending_steer = []
+        # Follow-up question on a chat that already has work in it: answer plainly, no tools.
+        # Fresh tasks and action requests keep the normal tool loop.
+        prior_answer_mode = agent.answer_mode
+        has_prior_work = bool(agent.transcript) and any(m.get("role") == "assistant" for m in agent.transcript)
+        if (
+            not prior_answer_mode
+            and has_prior_work
+            and bool(getattr(agent.brain, "is_web", False))
+            and intent_mod.heuristic_intent(task) == "answer"
+        ):
+            agent.answer_mode = True
+            self.send(ev="run_mode", mode="answer")
         atts = msg.get("attachments")
         if isinstance(atts, list) and atts and self._feature("attachments"):
             paths: list[str] = []
@@ -2137,6 +2210,8 @@ class Bridge:
             except Exception as exc:  # noqa: BLE001
                 err = f"{type(exc).__name__}: {exc}"
                 traceback.print_exc(file=sys.stderr)
+            finally:
+                agent.answer_mode = prior_answer_mode
             info = agent.chat_info()
             self.busy = False   # free the bridge before the UI hears "done" and reacts instantly
             self.send(ev="agent", kind="done", payload={"answer": answer, "error": err, "info": info,
@@ -2161,6 +2236,8 @@ class Bridge:
         if self.agent is not None:
             self.agent.paused = False
             self.agent.cancel_requested = True
+        if self.build_session is not None:
+            self.build_session.paused = False
         try:
             pweb.cancel_active()
         except Exception:  # noqa: BLE001
@@ -2169,6 +2246,13 @@ class Bridge:
             dweb.cancel_active()
         except Exception:  # noqa: BLE001
             pass
+        # release a confirmation dialog that is holding the worker open
+        with self._confirm_lock:
+            items = list(self._confirms.values())
+        for ev, box in items:
+            box["ok"] = False
+            ev.set()
+        self.send(ev="paused", paused=False)
 
     def cmd_confirm_response(self, msg: dict[str, Any]) -> None:
         cid = str(msg.get("id") or "")

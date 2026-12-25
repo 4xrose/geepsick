@@ -605,6 +605,11 @@ class Handler(BaseHTTPRequestHandler):
 
         def worker() -> None:
             try:
+                try:
+                    pweb.clear_cancel()
+                    dweb.clear_cancel()
+                except Exception:  # noqa: BLE001
+                    pass
                 s = session_get(sid)
                 model = str(body.get("model") or "").strip()
                 if s["provider"] != provider or not model:

@@ -35,6 +35,7 @@ from paths import HOME  # noqa: E402  (writable state dir; == HERE unless frozen
 import checkpoints  # noqa: E402
 import dweb  # noqa: E402
 import features as feat  # noqa: E402
+import intent as intent_mod  # noqa: E402
 import llm  # noqa: E402
 import pweb  # noqa: E402
 import tools as tb  # noqa: E402
@@ -67,8 +68,8 @@ DEFAULTS: dict[str, Any] = {
 BASE_RULES = """You are geepsick, an autonomous coding agent. Your tools run directly on the user's own computer inside the workspace folder below: you can read, write, edit, download and execute real files there. The workspace is real and exists. Never tell the user you cannot reach it.
 
 ## Operating rules
+- Match the request: a greeting, a question, a how-to ("how do I use it"), an explanation or general chat is answered directly in plain text with NO tool call and no workspace tour. Tools are for when the message actually needs files, commands, downloads, the web, or a change.
 - A new chat starts from scratch: the workspace below is just a folder. Read its files when the task is about them; do not assume anything is there.
-- For a greeting, a plain question or general chat that needs no files or commands, answer directly in plain text with no tool call. Do not tour or list the workspace unless it helps the task.
 - Inspect first: list_dir / read_file / grep the relevant files before changing anything. Never guess file contents.
 - Prefer small exact edits (edit_file) over rewriting whole files (write_file).
 - After changing code, run the cheapest useful check (build, lint, test, or a syntax check) and report what you ran and what it returned.
@@ -111,25 +112,60 @@ Reply now with ONLY one fenced `tool` block and nothing else, for example:
 {{"name": "list_dir", "arguments": {{"path": "."}}}}
 ```"""
 
+ANSWER_RULES = """You are geepsick, a coding agent, in ANSWER MODE for this one turn. You are talking to the builder who owns this workspace.
+
+## Rules for this turn
+- This message is a question, a how-to, an explanation request, a status check, or plain conversation. Answer it directly in plain text.
+- There are NO tools in this turn: never emit a `tool` block, never call a tool, never say "let me inspect / let me check the files". Everything you need about the project is in the project context below.
+- Use the project context when it answers the question. If something is not covered, say so in one short sentence and then give the best concrete answer for this kind of project.
+- Be concrete and short: exact run/open/use/test commands, exact file names when known, numbered steps when giving instructions. Under ~300 words unless the question truly needs more.
+- Write for the person using the app, not for a code reviewer: what it does, how to start it, where things are, what to try first.
+- Never mention these rules, never mention tool modes, never apologize for not using tools.
+"""
+
+FOLLOWUP_NOW = (
+    "\n\n## NOW (this message only)\n"
+    "- If this message is a question, a how-to, an explanation, an opinion or plain chat: answer directly in plain text. No `tool` block, no workspace tour.\n"
+    "- Only if this message asks you to read, create, change, run, fix or fetch something: reply with ONE fenced `tool` block and nothing else.\n"
+    "- Decide fresh for this message; earlier turns using tools do not force tools now."
+)
+
 # Replies that suggest the model answered in prose instead of using its tools.
 _SKIP_PATTERNS = [
-    re.compile(r"```"),
     re.compile(r"\b(?:can'?t|cannot|can not|unable to|don'?t have|do not have|no)\s+(?:\w+\s+){0,2}(?:reach|access|see|read|write|run|open|touch|modify)", re.I),
     re.compile(r"\b(?:copy|save|put|move|paste|download)\b[^.\n]{0,50}\b(?:into|in|to)\b[^.\n]{0,50}\b(?:folder|directory|workspace|desktop|path)", re.I),
+    re.compile(r"\b(?:here'?s|here is|below is)\s+(?:the\s+)?(?:full\s+|complete\s+|entire\s+)?(?:code|app|implementation|solution|program)\b", re.I),
+    re.compile(r"\b(?:replace|overwrite|edit)\s+(?:the\s+contents?\s+of\s+)?\S+\s+(?:with|in)\b", re.I),
     re.compile(r"\bas an ai\b", re.I),
 ]
+_BIG_FENCE_RE = re.compile(r"```[\s\S]*?```")
+_FENCE_TOTAL_CHARS = 350
 
 
-def looks_like_skipped_tools(text: str) -> bool:
-    """True when a no-tool reply looks like the model answered in chat instead of acting."""
+_TOOL_BLOCK_RE = re.compile(r"```tool\b[\s\S]*?(?:```|$)", re.I)
+
+
+def strip_tool_blocks(text: str) -> str:
+    """Drop stray ```tool fences from a text-only reply so the user never sees protocol junk."""
+    out = _TOOL_BLOCK_RE.sub("", text or "")
+    return out.strip()
+
+
+def looks_like_skipped_tools(text: str, intent_hint: str | None = None) -> bool:
+    """True when a no-tool reply looks like the model answered in chat instead of acting.
+
+    A plain answer with a short code snippet is legitimate for a question, so a fenced code
+    block only counts as a "skipped tool" signal when the message itself asked for an action.
+    """
     t = (text or "").strip()
     if not t:
         return False
     if any(rx.search(t) for rx in _SKIP_PATTERNS):
         return True
-    # A long plain-text reply about files/commands without any tool block usually means the
-    # model wrote instructions for the user instead of acting - but only nudge when the task
-    # itself reads like a work request, never for ordinary chat.
+    if intent_hint == "build":
+        fenced = sum(len(m.group(0)) for m in _BIG_FENCE_RE.finditer(t))
+        if fenced >= _FENCE_TOTAL_CHARS:
+            return True
     return False
 
 
@@ -604,7 +640,9 @@ def find_chat(spec: str) -> dict[str, Any] | None:
 class Agent:
     def __init__(self, cfg: dict[str, Any], workspace: Path, brain: Any,
                  auto_yes: bool = False, task_title: str = "",
-                 on_event: Any = None, confirm: Any = None, include_plan: bool = False):
+                 on_event: Any = None, confirm: Any = None, include_plan: bool = False,
+                 cancel_check: Any = None, pause_check: Any = None,
+                 answer_mode: bool = False, project_context: str = ""):
         web_brain = bool(getattr(brain, "is_web", False))
         backend_web = web_brain
         self.cfg = cfg
@@ -613,7 +651,11 @@ class Agent:
         self.on_event = on_event      # optional callback(kind, payload) for a GUI; None = CLI printing
         self.confirm_hook = confirm   # optional callback(command) -> bool for a GUI confirm dialog
         self.include_plan = include_plan
+        self.answer_mode = bool(answer_mode)   # plain-text question turn: no tools, no nudges
+        self.project_context = str(project_context or "")
         self.stop_after_tool: str | None = None   # harness hook: end the run once this tool succeeds
+        self.cancel_check = cancel_check   # outer Stop flag (bridge / build session)
+        self.pause_check = pause_check     # outer Pause flag (bridge / build session)
         self.ws = tb.Workspace(
             workspace,
             shell_timeout=int(cfg["shell_timeout"]),
@@ -623,6 +665,7 @@ class Agent:
             search_url=None,
             guard_ignore=bool(self.features.get("ignore", True)),
             capture_diff=bool(self.features.get("diffs", True)),
+            cancel_check=lambda: self._cancelled(),
         )
         self.auto_yes = auto_yes
         self.brain = brain
@@ -635,8 +678,12 @@ class Agent:
         self.log_path = SESSIONS_DIR / (datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl")
 
         # tool list: on the website, web search is built in — no separate tool.
-        self.api_tools = tb.tool_schemas(web_search=True) if isinstance(brain, ApiBrain) else []
-        if backend_web:
+        self.api_tools = [] if self.answer_mode else (tb.tool_schemas(web_search=True) if isinstance(brain, ApiBrain) else [])
+        if self.answer_mode:
+            self.system_prompt = ANSWER_RULES
+            if not backend_web:
+                brain.set_system(self.system_prompt)
+        elif backend_web:
             schemas = tb.tool_schemas(web_search=False, plan_tool=include_plan)
             shell = "PowerShell (via run_shell)" if os.name == "nt" else "/bin/sh"
             self.system_prompt = (
@@ -700,6 +747,30 @@ class Agent:
     def _on_thinking(self, text: str) -> None:
         self._log("thinking", {"text": text[:2000]})
         self._emit("thinking", {"text": text[:2000]})
+
+    def _cancelled(self) -> bool:
+        """True when Stop was pressed on this agent or by the harness around it."""
+        if self.cancel_requested:
+            return True
+        try:
+            return bool(self.cancel_check and self.cancel_check())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _is_paused(self) -> bool:
+        if self.paused:
+            return True
+        try:
+            return bool(self.pause_check and self.pause_check())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _cancel_out(self) -> None:
+        if self.on_event is None:
+            sys.stdout.write("\r" + " " * 80 + "\r")
+        self._log("cancelled", {})
+        self.save_chat()
+        self._emit("cancelled", {})
 
     def _out(self, text: str) -> None:
         if self.on_event is None:
@@ -818,12 +889,16 @@ class Agent:
         self.attachments = []
         if not paths or not self.features.get("attachments", True):
             return
+        if self._cancelled():
+            raise pweb.Cancelled("cancelled by user")
         prov = str(getattr(self.brain, "provider", "") or "")
         names: list[str] = []
         try:
             if prov == "deepseek":
                 ids: list[str] = []
                 for p in paths:
+                    if self._cancelled():
+                        raise pweb.Cancelled("cancelled by user")
                     up = dweb.upload_file(p)
                     if isinstance(up, dict) and up.get("id"):
                         ids.append(str(up["id"]))
@@ -834,6 +909,8 @@ class Agent:
                 img: list[str] = []
                 files: list[dict[str, Any]] = []
                 for p in paths:
+                    if self._cancelled():
+                        raise pweb.Cancelled("cancelled by user")
                     up = pweb.upload_file(p)
                     if not isinstance(up, dict) or not up.get("url"):
                         continue
@@ -843,6 +920,8 @@ class Agent:
                     names.append(str(up.get("name") or Path(p).name))
                 if files:
                     self.brain.next_attachments = {"attachments": img, "file_attachments": files}
+        except (pweb.Cancelled, dweb.Cancelled):
+            raise
         except Exception as exc:  # noqa: BLE001
             self._record_message({"role": "note", "kind": "error", "text": f"Attachment upload failed: {exc}"})
             self._emit("error", {"message": f"attachment upload failed: {exc}"})
@@ -883,38 +962,68 @@ class Agent:
     def _first_message(self, task: str) -> str:
         """Opening message: thread title, system prompt, task, then a conditional directive at the end."""
         title_line = "geepsick coding agent - " + " ".join(task.split())[:90]
+        if self.answer_mode:
+            return (
+                title_line
+                + "\n\n" + self.system_prompt
+                + "\n\n## Project context\n" + (self.project_context or "(no project context was captured yet)")
+                + "\n\n## Question\n" + task
+                + "\n\n## NOW\nAnswer the question directly in plain text. No `tool` block, no tool call, no workspace tour."
+            )
         return (
             title_line
             + "\n\n" + self.system_prompt
             + "\n\n## Task\n" + task
             + "\n\n## NOW"
-            + "\n- If this is a greeting, a question or general chat that needs no files or commands: just answer normally in plain text. No tool block, no workspace tour."
-            + "\n- If the task needs files, commands, downloads or the web: start with ONE fenced `tool` block and nothing else (inspect the workspace first when the task refers to existing files). Do not describe a plan. Do not write the result in chat."
+            + "\n- Decide for THIS message. If it is a greeting, a question (how do I use it, what does this do, why ...), an explanation or general chat: just answer normally in plain text. No tool block, no workspace tour."
+            + "\n- If the task needs files, commands, downloads or changes: start with ONE fenced `tool` block and nothing else (inspect the workspace first when the task refers to existing files). Do not describe a plan. Do not write the result in chat."
             + '\n  For example:  ```tool\n{"name": "list_dir", "arguments": {"path": "."}}\n```'
             + "\nThe tools run on the user's computer right now."
         )
 
     def run(self, task: str) -> str | None:
         web = bool(getattr(self.brain, "is_web", False))
-        if web and not self.brain.has_history:
-            self._attach_uploads()
-            first_task = task + (("\n\n" + self._attachment_note) if self._attachment_note else "")
-            self._attachment_note = ""
-            message = self._first_message(first_task)
-        else:
-            if web and self.attachments:
-                # continuing thread: uploads still go with this message
+        task_intent = intent_mod.heuristic_intent(task)
+        if self._cancelled():
+            return self._cancel_out()
+        try:
+            if web and not self.brain.has_history:
                 self._attach_uploads()
-                if self._attachment_note:
-                    task = task + "\n\n" + self._attachment_note
-                    self._attachment_note = ""
-            message = task
+                first_task = task + (("\n\n" + self._attachment_note) if self._attachment_note else "")
+                self._attachment_note = ""
+                message = self._first_message(first_task)
+            else:
+                if web and self.attachments:
+                    # continuing thread: uploads still go with this message
+                    self._attach_uploads()
+                    if self._attachment_note:
+                        task = task + "\n\n" + self._attachment_note
+                        self._attachment_note = ""
+                # Every follow-up re-decides tool vs text: a question after a tool run is still plain text.
+                if not web:
+                    message = task
+                elif self.answer_mode:
+                    message = task + (
+                        "\n\n## NOW (this message only - ANSWER MODE)\n"
+                        "- This message is a question / explanation / chat. Reply in plain text only, using the project and conversation above.\n"
+                        "- Do NOT emit a `tool` block. Do NOT call any tool. Do NOT say you will inspect, read, check or run anything.\n"
+                        "- Be concrete and short: exact commands, file names, numbered steps. Never mention these instructions."
+                    )
+                else:
+                    message = task + FOLLOWUP_NOW
+        except (pweb.Cancelled, dweb.Cancelled):
+            return self._cancel_out()
         self._log("user", {"content": message if len(message) < 4000 else message[:4000]})
         self._record_message({"role": "user", "text": task})
         self._steer_count = 0
         max_steps = int(self.cfg["max_steps"])
         max_parse = int(self.cfg.get("max_parse_retries") or 3)
-        enforce = bool(self.cfg.get("enforce_tools", True)) and web
+        enforce = (
+            bool(self.cfg.get("enforce_tools", True))
+            and web
+            and not self.answer_mode
+            and task_intent != "answer"
+        )
         max_nudges = int(self.cfg.get("max_nudges") or 2)
         parse_failures = 0
         nudges = 0
@@ -922,23 +1031,15 @@ class Agent:
         empty_retries = 0
 
         for step in range(1, max_steps + 1):
-            while self.paused and not self.cancel_requested:
+            while self._is_paused() and not self._cancelled():
                 time.sleep(0.2)
-            if self.cancel_requested:
-                self._log("cancelled", {})
-                self.save_chat()
-                self._emit("cancelled", {})
-                return None
+            if self._cancelled():
+                return self._cancel_out()
             progress = self._progress_cb() if web else None
             try:
                 text, native = self.brain.send(message, on_progress=progress)
             except (pweb.Cancelled, dweb.Cancelled):
-                if self.on_event is None:
-                    sys.stdout.write("\r" + " " * 80 + "\r")
-                self._log("cancelled", {})
-                self.save_chat()
-                self._emit("cancelled", {})
-                return None
+                return self._cancel_out()
             except (pweb.WebError, dweb.WebError, llm.LLMError) as exc:
                 if web and self.on_event is None:
                     sys.stdout.write("\r" + " " * 80 + "\r")
@@ -955,12 +1056,17 @@ class Agent:
                     sys.stdout.flush()
                 else:
                     self._emit("progress", {"text": "", "clear": True})
+            if self._cancelled():
+                return self._cancel_out()
             self.usage["model_calls"] += 1
             self.save_chat()
             self._emit("chat", self.chat_info())
 
             calls: list[dict[str, Any]] = []
-            if native:
+            if self.answer_mode:
+                # ANSWER turn: text only, even if the model sneaks a tool block into its reply
+                calls = []
+            elif native:
                 for tc in native:
                     fn = tc.get("function") or {}
                     raw_args = fn.get("arguments")
@@ -997,10 +1103,12 @@ class Agent:
             self._log("assistant", {"content": text, "calls": [{"name": c["name"], "arguments": c["arguments"]} for c in calls]})
 
             if not calls:
+                if self.answer_mode:
+                    text = strip_tool_blocks(text)
                 # The model answered in plain text. If it has not used a single tool yet in this task
                 # and the reply reads like "here is the code / I can't reach your folder", it skipped the
                 # protocol: push it back instead of ending the task with nothing done.
-                if enforce and tools_in_run == 0 and nudges < max_nudges and looks_like_skipped_tools(text):
+                if enforce and tools_in_run == 0 and nudges < max_nudges and looks_like_skipped_tools(text, task_intent):
                     nudges += 1
                     self._log("nudge", {"text": text[:2000], "n": nudges})
                     self._emit("nudge", {"n": nudges, "text": text[:400]})
@@ -1036,6 +1144,8 @@ class Agent:
             for call in calls:
                 name = call["name"]
                 args = call["arguments"]
+                if self._cancelled():
+                    return self._cancel_out()
                 self.usage["tool_calls"] += 1
                 tools_in_run += 1
                 preview = short(json.dumps(args, ensure_ascii=False), 140)
@@ -1074,7 +1184,11 @@ class Agent:
                     t_entry["diff"] = diff[:6000]
                     t_entry["path"] = str(args.get("path") or "")
                 self._record_message(t_entry)
+                if self._cancelled():
+                    return self._cancel_out()
 
+            if self._cancelled():
+                return self._cancel_out()
             if self.stop_after_tool and any(
                 r["name"] == self.stop_after_tool and not str(r["content"]).startswith("ERROR:") for r in results
             ):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import agent as agent_mod  # noqa: E402
+import intent as intent_mod  # noqa: E402
 import pweb  # noqa: E402
 
 EVENTS_LOG = "build.jsonl"
@@ -75,6 +77,24 @@ FIX_PROMPT = """BUILD mode - fix milestone {mid}: Address the reviewer's finding
 Read `.geepsick/review.md` and fix every real issue it lists, then verify the project still builds / loads cleanly. Reply short when done.
 """
 
+ADJUST_PROMPT = """BUILD mode - follow-up change on the existing project.
+
+Project: {project}
+Request: {request}
+
+This is a change to the project already in this workspace - it was built (or is being built) from the plan in `.geepsick/`.
+
+How to handle it:
+1. Inspect the relevant existing files first (list_dir / read_file / grep) - never guess what is already there.
+2. Make the smallest complete change with edit_file (or write_file for brand-new files) that satisfies the request.
+3. Verify with the cheapest useful check (run the build or a syntax check, read the changed file back).
+4. Reply short: what changed, which files, how to verify. Do not re-plan the whole project, do not redo finished work, do not rewrite files you did not need to touch.
+"""
+
+# Intent routing lives in intent.py (shared with agent.py and bridge.py).
+ROUTER_PROMPT = intent_mod.ROUTER_PROMPT
+heuristic_intent = intent_mod.heuristic_intent
+
 
 def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
@@ -93,8 +113,11 @@ class BuildSession:
         request_approval: Callable[[dict[str, Any]], bool],
         get_preview_errors: Callable[[], list[str]] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        pause_check: Callable[[], bool] | None = None,
+        provider: str = "perplexity",
     ):
         self.cfg = cfg
+        self.provider = (provider or "perplexity").strip().lower()
         self.workspace = Path(workspace).resolve()
         self.model = model
         self.auto_yes = auto_yes
@@ -104,6 +127,8 @@ class BuildSession:
         self.request_approval = request_approval
         self.get_preview_errors = get_preview_errors or (lambda: [])
         self.cancel_check = cancel_check or (lambda: False)
+        self.pause_check = pause_check or (lambda: False)
+        self.paused = False
         self.agent: agent_mod.Agent | None = None
         self._log_path = self.workspace / ".geepsick" / EVENTS_LOG
 
@@ -210,17 +235,149 @@ class BuildSession:
         return len([x for x in out.splitlines() if x.strip()]) if rc == 0 else -1
 
     # ------------------------------------------------------------ agent factory
-    def _new_agent(self, include_plan: bool, model: str | None = None, title: str = "") -> agent_mod.Agent:
+    def _make_brain(self, model: str) -> Any:
+        if self.provider == "deepseek":
+            return agent_mod.DSBrain(self.cfg, model, None)
+        return agent_mod.WebBrain(self.cfg, model, None)
+
+    def _new_agent(self, include_plan: bool, model: str | None = None, title: str = "",
+                   answer_mode: bool = False, project_context: str = "") -> agent_mod.Agent:
         cfg = self.cfg
         mdl = model or self.model
-        brain = agent_mod.WebBrain(cfg, mdl, None)
+        brain = self._make_brain(mdl)
         agent = agent_mod.Agent(
             cfg, self.workspace, brain, auto_yes=self.auto_yes,
             on_event=self.event_cb, confirm=self.confirm, include_plan=include_plan,
             task_title=title[:80],
+            cancel_check=self.cancel_check,
+            pause_check=lambda: bool(self.paused or self.pause_check()),
+            answer_mode=answer_mode,
+            project_context=project_context,
         )
         self.agent = agent
         return agent
+
+    # ------------------------------------------------------------ intent routing
+    def project_context(self, state: dict[str, Any] | None) -> str:
+        """Compact, bounded snapshot of the project for answer turns (no tools needed)."""
+        st = state or {}
+        parts: list[str] = []
+        parts.append("Project: " + str(st.get("title") or "this workspace"))
+        spec = str(st.get("spec") or "").strip()
+        if spec:
+            parts.append("## Spec\n" + spec[:2500])
+        ms = st.get("milestones") or []
+        if ms:
+            lines = []
+            for m in ms:
+                mark = "done" if m.get("done") else "pending"
+                lines.append(f"- {m.get('id') or '?'} {m.get('title') or ''} [{mark}]")
+            parts.append("## Milestones\n" + "\n".join(lines)[:1500])
+        try:
+            entries = sorted(
+                (p.name + ("/" if p.is_dir() else "")) for p in self.workspace.iterdir()
+                if not p.name.startswith(".") and p.name not in ("node_modules", "__pycache__")
+            )
+        except OSError:
+            entries = []
+        parts.append("## Top-level files\n" + (", ".join(entries[:60]) or "(empty workspace)"))
+        for name, cap in (("README.md", 1800), ("readme.md", 1800), ("package.json", 1200),
+                          ("index.html", 1200), ("pyproject.toml", 800), ("requirements.txt", 600)):
+            f = self.workspace / name
+            if f.is_file():
+                try:
+                    parts.append(f"## {name} (excerpt)\n" + f.read_text(encoding="utf-8", errors="replace")[:cap])
+                except OSError:
+                    pass
+        return "\n\n".join(parts)[:7000]
+
+    def recent_qa(self, limit: int = 3) -> str:
+        """Last few answered questions (question + answer excerpt) so follow-up questions keep context."""
+        rows: list[dict[str, Any]] = []
+        try:
+            for line in self._log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("kind") == "answer" and obj.get("answer"):
+                    rows.append(obj)
+        except OSError:
+            return ""
+        rows = rows[-limit:]
+        if not rows:
+            return ""
+        parts = ["## Earlier questions (for continuity)"]
+        for r in rows:
+            parts.append("Q: " + str(r.get("question") or "").strip()[:300])
+            parts.append("A: " + " ".join(str(r.get("answer") or "").split())[:600])
+        return "\n".join(parts)
+
+    def classify_intent(self, text: str, state: dict[str, Any] | None) -> str:
+        """'answer' for questions/info in build mode, 'build' when tools should run."""
+        quick = heuristic_intent(text)
+        if quick:
+            return quick
+        # Ambiguous: ask the model with a strict one-word router. Any failure falls back to
+        # BUILD, because silently answering a change request with no action is the worse miss.
+        try:
+            brain = self._make_brain(self.model)
+            out, _native = brain.send(ROUTER_PROMPT.format(
+                project=str((state or {}).get("title") or "workspace"),
+                text=text.strip()[:600],
+            ))
+            verdict = intent_mod.parse_route_reply(out)
+            if verdict:
+                self.log("route", text=text[:200], verdict=verdict, via="model")
+                return verdict
+        except (pweb.Cancelled,):
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+        return "build"
+
+    def answer_phase(self, question: str, state: dict[str, Any]) -> None:
+        """Build-mode question: plain-text answer from project context, no tool calls."""
+        self.emit("phase", {"phase": "answering", "label": "Answering from the project"})
+        ctx = self.project_context(state)
+        qa = self.recent_qa(3)
+        if qa:
+            ctx = (ctx + "\n\n" + qa)[:8500]
+        agent = self._new_agent(
+            include_plan=False,
+            title="Q: " + " ".join(question.split())[:60],
+            answer_mode=True,
+            project_context=ctx,
+        )
+        answer = agent.run(question)
+        if self.cancel_check():
+            raise pweb.Cancelled("cancelled by user")
+        if answer is None:
+            self.emit("build_done", {"ok": False, "answered": True, "reason": "the answer failed"})
+            return
+        self.log("answer", question=question[:240], answer=answer[:1500])
+        self.emit("build_done", {"ok": False, "answered": True, "reason": ""})
+
+    def adjust_phase(self, request: str, state: dict[str, Any]) -> None:
+        """Build-mode follow-up change on a finished project: use tools, checkpoint, keep the plan."""
+        self.emit("phase", {"phase": "adjust", "label": "Applying your change to the project"})
+        self.checkpoint("before follow-up: " + " ".join(request.split())[:50], state)
+        agent = self._new_agent(include_plan=True, title="Change: " + " ".join(request.split())[:60])
+        result = agent.run(ADJUST_PROMPT.format(project=str(state.get("title") or "project"), request=request))
+        if self.cancel_check():
+            raise pweb.Cancelled("cancelled by user")
+        ok = result is not None
+        self.checkpoint("after follow-up: " + " ".join(request.split())[:50], state)
+        self.log("adjust", request=request[:240], ok=ok)
+        done = sum(1 for m in state.get("milestones", []) if m.get("done"))
+        total = len(state.get("milestones", []))
+        self.emit("build_done", {
+            "ok": ok, "adjusted": True, "done": done, "total": total,
+            "title": state.get("title") or "", "reason": "" if ok else "the agent did not finish the change",
+        })
 
     # ------------------------------------------------------------ phases
     def plan_phase(self, task: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -230,6 +387,8 @@ class BuildSession:
         agent.stop_after_tool = "write_plan"
         t0 = _time.time()
         agent.run(PLAN_PROMPT.format(task=task))
+        if self.cancel_check():
+            raise pweb.Cancelled("cancelled by user")
         state = self.load_state()
         if not state:
             self.emit("phase", {"phase": "plan_failed", "label": "Planning failed: the model did not call write_plan"})
@@ -308,6 +467,8 @@ class BuildSession:
         review_model = chain[1] if len(chain) > 1 else self.model
         agent = self._new_agent(include_plan=False, model=review_model, title="Review · " + str(state.get("title") or "project")[:60])
         agent.run(REVIEW_PROMPT.format(project=state.get("title", "")))
+        if self.cancel_check():
+            raise pweb.Cancelled("cancelled by user")
         review_file = self.geepsick_dir / "review.md"
         review = ""
         try:
@@ -337,6 +498,15 @@ class BuildSession:
         try:
             state = self.load_state()
             if task is not None:
+                has_plan = bool(state and (state.get("title") or state.get("milestones")))
+                if has_plan:
+                    intent = self.classify_intent(task, state)
+                    if intent == "answer":
+                        self.answer_phase(task, state)
+                        return
+                    if state.get("done") or not state.get("milestones"):
+                        self.adjust_phase(task, state)
+                        return
                 state = self.plan_phase(task, state)
                 if not state:
                     self.emit("build_done", {"ok": False, "reason": "planning failed"})
@@ -347,7 +517,10 @@ class BuildSession:
             approved = True if task is None else self.request_approval(state)
             if not approved:
                 self.save_state(state)
-                self.emit("build_done", {"ok": False, "reason": "plan rejected", "rejected": True})
+                if self.cancel_check():
+                    self.emit("build_done", {"ok": False, "reason": "cancelled"})
+                else:
+                    self.emit("build_done", {"ok": False, "reason": "plan rejected", "rejected": True})
                 return
             self._run_remaining(state)
         except pweb.Cancelled:
@@ -363,10 +536,20 @@ class BuildSession:
         for idx in range(len(ms)):
             if ms[idx].get("done"):
                 continue
+            if self.cancel_check():
+                all_ok = False
+                break
             ok = self.run_milestone(state, idx)
             if not ok:
                 all_ok = False
                 break
+        if self.cancel_check():
+            state["done"] = False
+            self.save_state(state)
+            done = sum(1 for m in state["milestones"] if m.get("done"))
+            self.log("build_done", ok=False, done=done, total=len(state["milestones"]), cancelled=True)
+            self.emit("build_done", {"ok": False, "reason": "cancelled", "done": done, "total": len(state["milestones"])})
+            return
         if all_ok and not self.cancel_check():
             fix = self.review_pass(state)
             if fix:

@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -52,6 +53,47 @@ def cancel_active() -> bool:
             pass
         return True
     return False
+
+
+def clear_cancel() -> None:
+    """Arm the next request (called once at the start of every job, never mid-request)."""
+    global _CANCEL_REQUESTED
+    _CANCEL_REQUESTED = False
+
+
+def _run_proc(args: list[str], timeout: int) -> tuple[int, bytes, bytes]:
+    """Run curl with the Stop button wired in: cancel kills the child within 250 ms."""
+    global _ACTIVE_PROC
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
+    proc = subprocess.Popen(
+        [_curl()] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    _ACTIVE_PROC = proc
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if _CANCEL_REQUESTED:
+                    proc.kill()
+                    proc.communicate()
+                    raise Cancelled("cancelled by user")
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    proc.communicate()
+                    raise WebError(f"request timed out after {timeout}s")
+    finally:
+        _ACTIVE_PROC = None
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
+    return proc.returncode, out, err
 
 # Short list of well-known chat models shown first in the CLI chooser.
 POPULAR = [
@@ -361,10 +403,10 @@ def upload_file(path: str | "os.PathLike[str]", filename: str | None = None,
             continue
         args += ["--form-string", f"{k}={v}"]
     args += ["-F", f"file=@{p};type={ctype}", bucket]
-    proc = subprocess.run([_curl()] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=140)
-    code = proc.stdout.decode("utf-8", "replace").strip()[-3:]
+    _rc, out, err = _run_proc(args, 140)
+    code = out.decode("utf-8", "replace").strip()[-3:]
     if code not in ("200", "201", "204"):
-        raise WebError(f"S3 upload failed (HTTP {code or '?'}): {proc.stderr.decode('utf-8', 'replace')[:160]}")
+        raise WebError(f"S3 upload failed (HTTP {code or '?'}): {err.decode('utf-8', 'replace')[:160]}")
     return {"url": url, "file_uuid": file_uuid, "name": name, "size": size, "content_type": ctype, "is_image": is_image}
 
 
@@ -516,7 +558,8 @@ def ask(
     global _ACTIVE_PROC, _CANCEL_REQUESTED
     import time as _time
 
-    _CANCEL_REQUESTED = False
+    if _CANCEL_REQUESTED:
+        raise Cancelled("cancelled by user")
     cookie = cookie_header()
     params = _thread_params(model, thread) if thread else _new_params(model)
     if attachments:
@@ -540,6 +583,11 @@ def ask(
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         _ACTIVE_PROC = proc
+        if _CANCEL_REQUESTED:
+            try:
+                proc.kill()
+            except OSError:
+                pass
         status = 0
         in_headers = True
         raw_body: list[str] = []
@@ -553,6 +601,8 @@ def ask(
         try:
             assert proc.stdout is not None
             for raw_line in proc.stdout:
+                if _CANCEL_REQUESTED:
+                    break
                 line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
                 if in_headers:
                     if line.startswith("HTTP/"):

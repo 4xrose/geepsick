@@ -269,6 +269,7 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
     def _complete(self, provider: str, model: str, prompt: str, timeout: int) -> None:
         t0 = time.time()
         try:
+            self._clear_cancel(provider)
             with self.server.ask_lock:
                 res = self.server.ask_cb(provider, model, prompt, None, timeout)
         except Exception as exc:  # noqa: BLE001
@@ -353,6 +354,7 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
         state["last"] = ""
         t0 = time.time()
         try:
+            self._clear_cancel(provider)
             with self.server.ask_lock:
                 res = self.server.ask_cb(provider, model, prompt, on_progress, timeout)
         except Exception as exc:  # noqa: BLE001
@@ -396,6 +398,17 @@ class _ApiHandler(http.server.BaseHTTPRequestHandler):
             else:
                 import pweb
                 pweb.cancel_active()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _clear_cancel(self, provider: str) -> None:
+        try:
+            if provider == "deepseek":
+                import dweb
+                dweb.clear_cancel()
+            else:
+                import pweb
+                pweb.clear_cancel()
         except Exception:  # noqa: BLE001
             pass
 

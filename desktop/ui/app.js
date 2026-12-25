@@ -388,6 +388,8 @@ function setBusy(b) {
   state.busy = b;
   $("#btn-run").disabled = b;
   $("#btn-stop").disabled = !b;
+  const sl = $("#stop-label");
+  if (sl) sl.textContent = "Stop";
   const pauseBtn = $("#btn-pause");
   if (pauseBtn) pauseBtn.disabled = !b;
   $("#btn-new").disabled = b;
@@ -1594,6 +1596,15 @@ function answerConfirm(ok) {
   if (id) send({ cmd: "confirm_response", id, ok });
 }
 
+function stopTask() {
+  if (!state.busy) return;
+  setStatus("Stopping…", "working");
+  const btn = $("#btn-stop");
+  if (btn) btn.disabled = true;
+  const sl = $("#stop-label");
+  if (sl) sl.textContent = "Stopping…";
+  send({ cmd: "cancel" });
+}
 /* ------------------------------------------------------------------ run / stop */
 function autoGrow() {
   const ta = $("#input");
@@ -1613,6 +1624,7 @@ function startRun(mode, text) {
   if (!state.dir) { toast("error", "Choose a workspace folder first."); return; }
   state.busy = true;
   state.paused = false;
+  state.justCancelled = false;
   setBusy(true);
   setStatus(mode === "task" ? "Sending to perplexity.ai…" : (mode === "build" ? "Planning the build…" : "Continuing the build…"), "working");
   const msg = { cmd: "run", task: text, dir: state.dir, model: state.model, auto_yes: state.autoYes, mode };
@@ -1731,7 +1743,17 @@ function handleBuild(kind, p) {
       state.awaitingApproval = false;
       setBusy(false);
       const b = state.build;
-      if (p.ok) {
+      if (p.answered) {
+        setStatus("Ready", "idle");
+      } else if (p.adjusted) {
+        if (p.ok) {
+          setStatus("Done — project updated.", "idle");
+          notifyDone(true);
+        } else {
+          setStatus("Change stopped: " + short(p.reason || "incomplete", 60), "error");
+          appendNote("Change stopped: " + (p.reason || "incomplete"), "error");
+        }
+      } else if (p.ok) {
         setStatus(`Build finished — ${p.done}/${p.total} milestones done.`, "idle");
         toast("ok", `Build finished: ${p.title || "project"}`);
         appendNote(`Build complete — ${p.done}/${p.total} milestones, checked and reviewed.`, "good");
@@ -2070,6 +2092,9 @@ function handleEvent(ev) {
       break;
     case "steer_queued":
       break; // steerNow() already appended the note locally
+    case "run_mode":
+      if (ev.mode === "answer") setStatus("Answering from the project context…", "working");
+      break;
     case "ext":
       setExtState(ev.ext || ev);
       break;
@@ -2136,6 +2161,7 @@ function handleAgent(kind, p) {
       break;
     case "cancelled":
       removeStream();
+      state.justCancelled = true;
       appendNote("Stopped by you.", "warn");
       break;
     case "stopped":
@@ -2164,6 +2190,12 @@ function handleAgent(kind, p) {
     case "confirm":
       showConfirm(p);
       break;
+    case "confirm_closed":
+      if (state.pendingConfirm && p.id === state.pendingConfirm) {
+        state.pendingConfirm = null;
+        $("#modal").classList.add("hidden");
+      }
+      break;
     case "done": {
       removeStream();
       if (state.build && state.busy) break; // build runs emit their own build_done
@@ -2180,9 +2212,10 @@ function handleAgent(kind, p) {
         setStatus("Done — type a follow-up, or press New chat for a fresh thread.", "idle");
         notifyDone(true);
       } else {
-        appendNote("Stopped.", "warn");
+        if (!state.justCancelled) appendNote("Stopped.", "warn");
         setStatus("Stopped.", "idle");
       }
+      state.justCancelled = false;
       refreshFiles();
       scheduleRefresh();
       refreshChatsSoon();
@@ -2265,7 +2298,7 @@ function paletteCommands() {
   add("Toggle preview panel", "preview & files", () => togglePanel("right"));
   if (state.busy) {
     add(state.paused ? "Resume agent" : "Pause agent", "between steps", () => send({ cmd: "pause", paused: !state.paused }));
-    add("Stop task", "cancel the run", () => { setStatus("Stopping…", "working"); send({ cmd: "cancel" }); });
+    add("Stop task", "cancel the run", () => stopTask());
   }
   if (opt("export")) {
     add("Export chat — Markdown", "save .md into workspace/exports", needChat(() => send({ cmd: "export_chat", format: "md", chat_id: state.chatId })));
@@ -2506,7 +2539,7 @@ function bindUI() {
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runTask(); } });
   $("#btn-run").addEventListener("click", runTask);
   $("#btn-pause").addEventListener("click", () => { if (state.busy) send({ cmd: "pause", paused: !state.paused }); });
-  $("#btn-stop").addEventListener("click", () => { if (state.busy) { setStatus("Stopping…", "working"); send({ cmd: "cancel" }); } });
+  $("#btn-stop").addEventListener("click", () => stopTask());
 
   // composer drag & drop (internal file tree -> path)
   const comp = $("#composer");
@@ -2619,6 +2652,11 @@ function bindUI() {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
       togglePanel(e.shiftKey ? "right" : "left");
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "." || e.key === "Period")) {
+      e.preventDefault();
+      stopTask();
       return;
     }
     if (e.key === "Escape") {
